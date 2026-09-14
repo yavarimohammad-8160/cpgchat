@@ -8,3 +8,7 @@ web/dist/
 .env.*
 *.db
 *.db-*
+certs/*.pem
+*.log
+.DS_Store
+Thumbs.db
