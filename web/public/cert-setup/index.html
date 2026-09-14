@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>نصب گواهی CPGChat</title>
+  <style>
+    body { font-family: Tahoma, sans-serif; max-width: 42rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.7; color: #1a1a1a; background: #f6f7f9; }
+    code, pre { background: #eef1f4; padding: 0.15rem 0.4rem; border-radius: 6px; direction: ltr; unicode-bidi: embed; display: inline-block; }
+    a.btn { display: inline-block; margin: 0.35rem 0.35rem 0.35rem 0; padding: 0.65rem 1.1rem; background: #0B3A4D; color: #fff; text-decoration: none; border-radius: 10px; font-weight: 600; }
+    a.btn.secondary { background: #1A6B7A; }
+    .card { border: 1px solid #e3e6ea; border-radius: 14px; padding: 1.2rem; background: #fff; margin-bottom: 1rem; }
+    .ok { color: #0a7a32; font-weight: 700; }
+    .note { color: #5b6b7c; font-size: 0.95rem; }
+    ol { padding-right: 1.2rem; }
+  </style>
+</head>
+<body>
+  <h1>گواهی HTTPS برای نصب PWA</h1>
+  <p class="ok">فایل hosts لازم نیست. ادمین ویندوز معمولاً لازم نیست.</p>
+  <p class="note">هدف: قفل کنار آدرس بدون هشدار، بعد <code>window.isSecureContext === true</code> و Service Worker برابر activated.</p>
+
+  <div class="card">
+    <h2>مراحل همکار</h2>
+    <ol>
+      <li>باز کنید: <code>https://172.19.111.8:5173</code> — اگر هشدار گواهی آمد Advanced → <strong>Continue to site</strong>.</li>
+      <li><a class="btn" href="/cpgchat.crt" download="cpgchat.crt">دانلود cpgchat.crt</a>
+          یا از همین پوشه: <a class="btn secondary" href="./cpgchat.crt" download="cpgchat.crt">cpgchat.crt</a></li>
+      <li>کروم: Settings → Privacy and security → Security → Manage certificates →
+          Trusted Root Certification Authorities → Import
+          (فروشگاه <strong>Current User</strong>؛ معمولاً ادمین نمی‌خواهد).</li>
+      <li>کروم را <strong>کامل</strong> ببندید (همه پنجره‌ها) و دوباره <code>https://172.19.111.8:5173</code> را باز کنید.</li>
+      <li>قفل کنار آدرس باید بدون هشدار باشد. سپس دکمه <strong>نصب CPGChat</strong>.</li>
+    </ol>
+  </div>
+</body>
+</html>
