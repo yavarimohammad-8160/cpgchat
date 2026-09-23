@@ -12,7 +12,7 @@ import { authMiddleware, requireAdmin, sign, checkPassword, hashPassword, verify
 import { fetchLinkPreview, extractUrls } from "./linkPreview.js";
 
 const PORT = Number(process.env.PORT || 8787);
-const WEB_ORIGIN = process.env.WEB_ORIGIN || "http://localhost:5173";
+const WEB_ORIGIN = process.env.WEB_ORIGIN || process.env.CORS_ORIGIN || "http://localhost:5173";
 const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(paths.rootDir, "uploads");
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 const AVATAR_DIR = path.join(UPLOAD_DIR, "avatars");
@@ -1856,7 +1856,7 @@ app.use((err, _req, res, _next) => {
 });
 
 const server = http.createServer(app);
-io = new Server(server, { cors: { origin: WEB_ORIGIN } });
+io = new Server(server, { cors: { origin: WEB_ORIGIN, credentials: true } });
 
 io.use((socket, next) => {
   try {

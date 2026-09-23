@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { apiUrl } from "./apiBase.js";
 
 /**
  * Deterrent-only photo: canvas (no <img src> to save), overlay, no context menu / drag.
@@ -21,7 +22,7 @@ export default function ProtectedPhoto({
       setOk(false);
       return undefined;
     }
-    fetch(srcUrl, { headers: { Authorization: `Bearer ${token}` } })
+    fetch(apiUrl(srcUrl), { headers: { Authorization: `Bearer ${token}` } })
       .then((r) => (r.ok ? r.blob() : Promise.reject()))
       .then((blob) => {
         const url = URL.createObjectURL(blob);

@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import InstallPwa from "./InstallPwa.jsx";
+import { apiUrl } from "../apiBase.js";
 
 export default function Login({ t, locale, setLocale, onLogin }) {
   const [email, setEmail] = useState("");
@@ -12,7 +13,7 @@ export default function Login({ t, locale, setLocale, onLogin }) {
     setError("");
     setBusy(true);
     try {
-      const res = await fetch("/api/auth/login", {
+      const res = await fetch(apiUrl("/api/auth/login"), {
         method: "POST",
         headers: { "Content-Type": "application/json; charset=utf-8" },
         body: JSON.stringify({ email, password })

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { displayName, initialOf, avatarColor } from "../names.js";
 import ProtectedPhoto from "../ProtectedPhoto.jsx";
 import { cropSquareFile } from "../cropAvatar.js";
+import { apiUrl } from "../apiBase.js";
 
 export default function ProfileModal({ t, token, me, userId, seed, onlineHint, onClose, onUpdated }) {
   const [profile, setProfile] = useState(seed || null);
@@ -16,7 +17,7 @@ export default function ProfileModal({ t, token, me, userId, seed, onlineHint, o
     setPhotoKey(0);
     if (!userId || !token) return undefined;
     let dead = false;
-    fetch(`/api/users/${userId}`, { headers: { Authorization: `Bearer ${token}` } })
+    fetch(apiUrl(`/api/users/${userId}`), { headers: { Authorization: `Bearer ${token}` } })
       .then(async (r) => {
         const data = await r.json().catch(() => ({}));
         if (!r.ok) throw Object.assign(new Error(data.error || "fail"), { status: r.status, data });
@@ -59,7 +60,7 @@ export default function ProfileModal({ t, token, me, userId, seed, onlineHint, o
       const cropped = await cropSquareFile(file);
       const fd = new FormData();
       fd.append("avatar", cropped);
-      const res = await fetch("/api/me/avatar", {
+      const res = await fetch(apiUrl("/api/me/avatar"), {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
         body: fd

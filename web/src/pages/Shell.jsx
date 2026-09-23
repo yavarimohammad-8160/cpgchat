@@ -10,6 +10,7 @@ import { cropSquareFile } from "../cropAvatar.js";
 import { displayName, initialOf, isBrokenName, avatarColor } from "../names.js";
 import UserAvatar from "../UserAvatar.jsx";
 import ProfileModal from "./ProfileModal.jsx";
+import { apiUrl } from "../apiBase.js";
 
 function Icon({ d, size = 22, className = "nav-icon" }) {
   return (
@@ -313,7 +314,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
 
   useEffect(() => {
     if (!token) return;
-    fetch("/api/me/notif-prefs", { headers: { Authorization: `Bearer ${token}` } })
+    fetch(apiUrl("/api/me/notif-prefs"), { headers: { Authorization: `Bearer ${token}` } })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (!data) return;
@@ -389,7 +390,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     setChatMembers([]);
     if (!active || !token) return undefined;
     let dead = false;
-    fetch(`/api/conversations/${active}/members`, { headers: { Authorization: `Bearer ${token}` } })
+    fetch(apiUrl(`/api/conversations/${active}/members`), { headers: { Authorization: `Bearer ${token}` } })
       .then((r) => (r.ok ? r.json() : []))
       .then((rows) => { if (!dead) setChatMembers(Array.isArray(rows) ? rows : []); })
       .catch(() => { if (!dead) setChatMembers([]); });
@@ -438,7 +439,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   }
 
   async function loadConvs(preferId) {
-    const res = await fetch("/api/conversations", { headers });
+    const res = await fetch(apiUrl("/api/conversations"), { headers });
     const rows = await res.json();
     const list = Array.isArray(rows) ? rows : [];
     setConvs(list);
@@ -458,7 +459,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     if (!cid) return;
     markReadLocal(cid);
     try {
-      await fetch(`/api/conversations/${cid}/read`, {
+      await fetch(apiUrl(`/api/conversations/${cid}/read`), {
         method: "POST",
         headers,
         body: JSON.stringify(lastId ? { last_read_message_id: lastId } : {})
@@ -470,7 +471,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     if (!cid || !messageId) return;
     markReadLocal(cid);
     try {
-      await fetch(`/api/conversations/${cid}/messages/${messageId}/read`, {
+      await fetch(apiUrl(`/api/conversations/${cid}/messages/${messageId}/read`), {
         method: "POST",
         headers,
         body: "{}"
@@ -614,7 +615,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     const next = { ...prev, ...patch };
     setNotifPrefs(next);
     try {
-      const res = await fetch("/api/me/notif-prefs", {
+      const res = await fetch(apiUrl("/api/me/notif-prefs"), {
         method: "PATCH",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify(next)
@@ -662,7 +663,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
 
   useEffect(() => {
     loadConvs().catch(() => setFlash(t.serverDown));
-    fetch("/api/call/ice", { headers })
+    fetch(apiUrl("/api/call/ice"), { headers })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data?.iceServers?.length) setIceServers(data.iceServers);
@@ -690,7 +691,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       setMessages([]);
       return;
     }
-    fetch(`/api/conversations/${active}/messages`, { headers })
+    fetch(apiUrl(`/api/conversations/${active}/messages`), { headers })
       .then((r) => r.json())
       .then((rows) => {
         const list = Array.isArray(rows) ? rows : [];
@@ -1048,7 +1049,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     const payload = { body };
     if (replyTo?.id) payload.reply_to_id = replyTo.id;
     setReplyTo(null);
-    const res = await fetch(`/api/conversations/${active}/messages`, {
+    const res = await fetch(apiUrl(`/api/conversations/${active}/messages`), {
       method: "POST",
       headers,
       body: JSON.stringify(payload)
@@ -1104,7 +1105,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       const fd = new FormData();
       fd.append("file", file);
       try {
-        const res = await fetch(`/api/conversations/${active}/files`, {
+        const res = await fetch(apiUrl(`/api/conversations/${active}/files`), {
           method: "POST",
           headers: { Authorization: `Bearer ${token}` },
           body: fd
@@ -1174,7 +1175,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     if (durationSec != null && Number(durationSec) > 0) {
       fd.append("duration_sec", String(Math.round(Number(durationSec))));
     }
-    const res = await fetch(`/api/conversations/${active}/files`, {
+    const res = await fetch(apiUrl(`/api/conversations/${active}/files`), {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },
       body: fd
@@ -1279,7 +1280,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   async function persistCallLog(info) {
     if (!info?.peerId && !info?.conversationId) return;
     try {
-      await fetch("/api/call-logs", {
+      await fetch(apiUrl("/api/call-logs"), {
         method: "POST",
         headers,
         body: JSON.stringify({
@@ -1329,7 +1330,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
 
   async function loadSharedFiles() {
     try {
-      const res = await fetch("/api/files", { headers });
+      const res = await fetch(apiUrl("/api/files"), { headers });
       const rows = await res.json();
       setSharedFiles(Array.isArray(rows) ? rows : []);
     } catch {
@@ -1339,7 +1340,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
 
   async function loadCallLogs() {
     try {
-      const res = await fetch("/api/call-logs", { headers });
+      const res = await fetch(apiUrl("/api/call-logs"), { headers });
       const rows = await res.json();
       setCallLogs(Array.isArray(rows) ? rows : []);
     } catch {
@@ -1348,7 +1349,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   }
 
   async function downloadSharedFile(f) {
-    const res = await fetch(`/api/files/${f.id}`, { headers: { Authorization: `Bearer ${token}` } });
+    const res = await fetch(apiUrl(`/api/files/${f.id}`), { headers: { Authorization: `Bearer ${token}` } });
     if (!res.ok) return;
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
@@ -1374,7 +1375,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   async function deleteMessage(m) {
     if (!active || !m?.id) return;
     setCtxMenu(null);
-    const res = await fetch(`/api/conversations/${active}/messages/${m.id}`, {
+    const res = await fetch(apiUrl(`/api/conversations/${active}/messages/${m.id}`), {
       method: "DELETE",
       headers
     });
@@ -1394,7 +1395,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     if (!active || !m?.id || !emoji) return;
     setCtxMenu(null);
     setReactStripId(null);
-    const res = await fetch(`/api/conversations/${active}/messages/${m.id}/reactions`, {
+    const res = await fetch(apiUrl(`/api/conversations/${active}/messages/${m.id}/reactions`), {
       method: "POST",
       headers,
       body: JSON.stringify({ emoji })
@@ -1426,7 +1427,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     if (!active || !msg?.id) return;
     const targets = [...new Set((ids || []).map(Number).filter((n) => n > 0))];
     if (!targets.length) return;
-    const res = await fetch(`/api/conversations/${active}/messages/${msg.id}/forward`, {
+    const res = await fetch(apiUrl(`/api/conversations/${active}/messages/${msg.id}/forward`), {
       method: "POST",
       headers,
       body: JSON.stringify(
@@ -1463,7 +1464,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     let saved = convs.find((c) => isSavedConv(c));
     if (!saved) {
       try {
-        const list = await fetch("/api/conversations", { headers }).then((r) => r.json());
+        const list = await fetch(apiUrl("/api/conversations"), { headers }).then((r) => r.json());
         if (Array.isArray(list)) {
           setConvs(sortConvs(list));
           saved = list.find((c) => isSavedConv(c));
@@ -1480,7 +1481,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   }
 
   async function leaveConversation(cid) {
-    const res = await fetch(`/api/conversations/${cid}/membership`, { method: "DELETE", headers });
+    const res = await fetch(apiUrl(`/api/conversations/${cid}/membership`), { method: "DELETE", headers });
     if (!res.ok) {
       setFlash(t.errorGeneric);
       return;
@@ -1633,7 +1634,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       return;
     }
     try {
-      const res = await fetch("/api/me", {
+      const res = await fetch(apiUrl("/api/me"), {
         method: "PATCH",
         headers,
         body: JSON.stringify({ name, unit: profileUnit, locale })
@@ -1667,7 +1668,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       return;
     }
     try {
-      const res = await fetch("/api/me/password", {
+      const res = await fetch(apiUrl("/api/me/password"), {
         method: "POST",
         headers,
         body: JSON.stringify({ currentPassword: pwCurrent, newPassword: pwNew })
@@ -1705,7 +1706,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       fd.append("avatar", file);
     }
     try {
-      const res = await fetch("/api/me/avatar", {
+      const res = await fetch(apiUrl("/api/me/avatar"), {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
         body: fd
@@ -1730,7 +1731,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
 
   async function patchConvPrefs(cid, patch) {
     try {
-      const res = await fetch(`/api/conversations/${cid}/prefs`, {
+      const res = await fetch(apiUrl(`/api/conversations/${cid}/prefs`), {
         method: "PATCH",
         headers,
         body: JSON.stringify(patch)

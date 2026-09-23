@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { displayName } from "../names.js";
 import ProfileModal from "./ProfileModal.jsx";
+import { apiUrl } from "../apiBase.js";
 
 const emptyForm = {
   name: "",
@@ -76,7 +77,7 @@ export default function Admin({ t, token, me }) {
 
   async function load() {
     try {
-      const res = await fetch("/api/admin/users", { headers });
+      const res = await fetch(apiUrl("/api/admin/users"), { headers });
       const data = await parse(res);
       if (!res.ok) {
         fail(mapError(data.error, res.status, data.message));
@@ -90,7 +91,7 @@ export default function Admin({ t, token, me }) {
 
   async function loadBackups() {
     try {
-      const res = await fetch("/api/admin/backups", { headers });
+      const res = await fetch(apiUrl("/api/admin/backups"), { headers });
       const data = await parse(res);
       if (res.ok && Array.isArray(data)) setBackups(data);
     } catch { /* */ }
@@ -98,7 +99,7 @@ export default function Admin({ t, token, me }) {
 
   async function loadLoginLogs() {
     try {
-      const res = await fetch("/api/admin/login-logs?limit=100", { headers });
+      const res = await fetch(apiUrl("/api/admin/login-logs?limit=100"), { headers });
       const data = await parse(res);
       if (res.ok && Array.isArray(data)) setLoginLogs(data);
     } catch { /* */ }
@@ -118,7 +119,7 @@ export default function Admin({ t, token, me }) {
     e.preventDefault();
     setBusy(true);
     try {
-      const res = await fetch("/api/admin/users", {
+      const res = await fetch(apiUrl("/api/admin/users"), {
         method: "POST",
         headers,
         body: JSON.stringify(form)
@@ -143,7 +144,7 @@ export default function Admin({ t, token, me }) {
     if (!edit) return;
     setBusy(true);
     try {
-      const res = await fetch(`/api/admin/users/${edit.id}`, {
+      const res = await fetch(apiUrl(`/api/admin/users/${edit.id}`), {
         method: "PATCH",
         headers,
         body: JSON.stringify({ name: edit.name, unit: edit.unit, role: edit.role })
@@ -167,7 +168,7 @@ export default function Admin({ t, token, me }) {
     const next = Number(u.active) ? 0 : 1;
     setBusy(true);
     try {
-      const res = await fetch(`/api/admin/users/${u.id}`, {
+      const res = await fetch(apiUrl(`/api/admin/users/${u.id}`), {
         method: "PATCH",
         headers,
         body: JSON.stringify({ active: next })
@@ -189,7 +190,7 @@ export default function Admin({ t, token, me }) {
   async function deleteUser(u) {
     setBusy(true);
     try {
-      const res = await fetch(`/api/admin/users/${u.id}`, { method: "DELETE", headers });
+      const res = await fetch(apiUrl(`/api/admin/users/${u.id}`), { method: "DELETE", headers });
       const data = await parse(res);
       if (!res.ok) {
         fail(mapError(data.error, res.status, data.message));
@@ -210,7 +211,7 @@ export default function Admin({ t, token, me }) {
     if (!pw.id) return;
     setBusy(true);
     try {
-      const res = await fetch(`/api/admin/users/${pw.id}/password`, {
+      const res = await fetch(apiUrl(`/api/admin/users/${pw.id}/password`), {
         method: "POST",
         headers,
         body: JSON.stringify({ password: pw.password })
@@ -238,7 +239,7 @@ export default function Admin({ t, token, me }) {
     setBusy(true);
     try {
       const title = unitChannelTitle.trim() || `${t.channelKindUnit || "Unit"} · ${unitChannelUnit}`;
-      const res = await fetch("/api/admin/unit-channels", {
+      const res = await fetch(apiUrl("/api/admin/unit-channels"), {
         method: "POST",
         headers,
         body: JSON.stringify({ unit: unitChannelUnit, title })
@@ -260,7 +261,7 @@ export default function Admin({ t, token, me }) {
   async function runBackup() {
     setBusy(true);
     try {
-      const res = await fetch("/api/admin/backup", { method: "POST", headers });
+      const res = await fetch(apiUrl("/api/admin/backup"), { method: "POST", headers });
       const data = await parse(res);
       if (!res.ok) {
         fail(mapError(data.error, res.status, data.message));
@@ -372,7 +373,7 @@ export default function Admin({ t, token, me }) {
                     onClick={async (e) => {
                       e.preventDefault();
                       try {
-                        const res = await fetch(`/api/admin/backups/${encodeURIComponent(b.name)}`, {
+                        const res = await fetch(apiUrl(`/api/admin/backups/${encodeURIComponent(b.name)}`), {
                           headers: { Authorization: `Bearer ${token}` }
                         });
                         if (!res.ok) throw new Error(String(res.status));
