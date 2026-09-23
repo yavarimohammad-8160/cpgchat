@@ -2015,13 +2015,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
                       {Number(c.muted) ? <span className="mute-mark" title={t.muteChat}>🔇</span> : null}
                       {c.kind === "unit" ? <span className="channel-badge unit" title={t.channelKindUnit || "Unit"}>🏢</span> : null}
                       {c.kind === "project" ? <span className="channel-badge project" title={t.channelKindProject || "Project"}>📁</span> : null}
-                      {c.type === "dm" && c.peer ? (
-                        <span
-                          className="profile-name-hit"
-                          role="link"
-                          onClick={(e) => openProfile(c.peer.id, e, c.peer)}
-                        >{title}</span>
-                      ) : title}
+                      {title}
                     </span>
                     <time className="conv-time">{formatTime(c.last_at, locale)}</time>
                   </span>
@@ -2144,7 +2138,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
           {overlay}{profileModal}
         </div>
         {newChat ? (
-          <NewChat t={t} token={token} user={user} onClose={() => setNewChat(false)} onOpened={openCreated} onProfile={openProfile} />
+          <NewChat t={t} token={token} user={user} convs={convs} onClose={() => setNewChat(false)} onOpened={openCreated} onProfile={openProfile} />
         ) : null}
         {contextMenuEl}
         {forwardModal}
@@ -2383,7 +2377,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
           {overlay}{profileModal}
         </div>
         {newChat ? (
-          <NewChat t={t} token={token} user={user} onClose={() => setNewChat(false)} onOpened={openCreated} onProfile={openProfile} />
+          <NewChat t={t} token={token} user={user} convs={convs} onClose={() => setNewChat(false)} onOpened={openCreated} onProfile={openProfile} />
         ) : null}
         {contextMenuEl}
         {forwardModal}
@@ -2433,10 +2427,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
                     </span>
                   )}
                   <div>
-                    <strong
-                      className={`thread-title ${current.type === "dm" && current.peer ? "profile-name-hit" : ""}`}
-                      onClick={current.type === "dm" && current.peer ? (e) => openProfile(current.peer.id, e, current.peer) : undefined}
-                    >
+                    <strong className="thread-title">
                       {isSavedConv(current) ? <span className="saved-mark">🔖</span> : null}
                       {!isSavedConv(current) && Number(current.pinned) ? <span className="pin-mark">📌</span> : null}
                       {convTitle(current, t)}
@@ -2881,8 +2872,10 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
             t={t}
             token={token}
             user={user}
+            convs={convs}
             onClose={() => setNewChat(false)}
             onOpened={openCreated}
+            onProfile={openProfile}
           />
         ) : null}
         {overlay}{profileModal}

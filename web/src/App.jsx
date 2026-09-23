@@ -2,12 +2,39 @@ import React, { useEffect, useMemo, useState } from "react";
 import { io } from "socket.io-client";
 import { apiUrl, socketUrl } from "./apiBase.js";
 import { apiFetch, wakeApi } from "./apiFetch.js";
+import { clearUsersCache } from "./usersCache.js";
 import fa from "./i18n/fa.json";
 import en from "./i18n/en.json";
 import Login from "./pages/Login.jsx";
 import Shell from "./pages/Shell.jsx";
 
 const dicts = { fa, en };
+
+function readStoredToken() {
+  try { return localStorage.getItem("token") || ""; } catch { return ""; }
+}
+
+function persistUser(u) {
+  try { localStorage.setItem("cpgchat-user", JSON.stringify(u)); } catch { /* private mode */ }
+}
+
+/** Only 401/403 mean the saved PWA token is dead. Cold start / offline must keep it. */
+function isAuthStatus(status) {
+  return status === 401 || status === 403;
+}
+
+async function fetchMe(token) {
+  const res = await apiFetch("/api/me", {
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+    timeoutMs: 20_000,
+    retries: 0
+  });
+  if (isAuthStatus(res.status)) return { kind: "auth", status: res.status };
+  if (!res.ok) return { kind: "transient", status: res.status };
+  const user = await res.json().catch(() => null);
+  if (!user || user.id == null) return { kind: "transient", status: res.status };
+  return { kind: "ok", user };
+}
 
 function ForcePasswordModal({ t, token, user, onDone }) {
   const [pw, setPw] = useState("");
@@ -91,8 +118,11 @@ function ForcePasswordModal({ t, token, user, onDone }) {
 
 export default function App() {
   const [locale, setLocale] = useState(localStorage.getItem("locale") || "fa");
-  const [token, setToken] = useState(() => localStorage.getItem("token") || "");
+  // localStorage (not sessionStorage) so iOS PWA keeps the session after the app is closed.
+  const [token, setToken] = useState(readStoredToken);
   const [user, setUser] = useState(null);
+  const [sessionPhase, setSessionPhase] = useState(() => (readStoredToken() ? "connecting" : "anon"));
+  const [sessionAttempt, setSessionAttempt] = useState(0);
   const t = useMemo(() => dicts[locale] || fa, [locale]);
 
   useEffect(() => {
@@ -101,37 +131,104 @@ export default function App() {
     localStorage.setItem("locale", locale);
   }, [locale]);
 
-  useEffect(() => {
-    wakeApi().catch(() => {});
-  }, []);
+  function dropSession() {
+    try {
+      localStorage.removeItem("token");
+      localStorage.removeItem("cpgchat-user");
+    } catch { /* */ }
+    clearUsersCache();
+    setToken("");
+    setUser(null);
+    setSessionPhase("anon");
+  }
 
   useEffect(() => {
-    if (!token || user) return;
+    if (!token || user) return undefined;
     let cancelled = false;
-    apiFetch("/api/me", {
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" }
-    })
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-      .then((u) => {
-        if (cancelled) return;
-        setUser(u);
-        try { localStorage.setItem("cpgchat-user", JSON.stringify(u)); } catch { /* */ }
-      })
-      .catch(() => {
-        if (cancelled) return;
-        localStorage.removeItem("token");
-        localStorage.removeItem("cpgchat-user");
-        setToken("");
-      });
+    setSessionPhase("connecting");
+
+    (async () => {
+      // Wake Render in parallel with the first /api/me. On a cold start the
+      // first call often 502s; after wakeApi resolves, call /api/me again.
+      const wake = wakeApi();
+      let result;
+      try {
+        result = await fetchMe(token);
+      } catch {
+        result = { kind: "transient" };
+      }
+      if (cancelled) return;
+      if (result.kind === "ok") {
+        setUser(result.user);
+        persistUser(result.user);
+        setSessionPhase("ready");
+        return;
+      }
+      if (result.kind === "auth") {
+        dropSession();
+        return;
+      }
+      try { await wake; } catch { /* still try /api/me */ }
+      if (cancelled) return;
+      let again;
+      try {
+        again = await fetchMe(token);
+      } catch {
+        again = { kind: "transient" };
+      }
+      if (cancelled) return;
+      if (again.kind === "ok") {
+        setUser(again.user);
+        persistUser(again.user);
+        setSessionPhase("ready");
+        return;
+      }
+      if (again.kind === "auth") {
+        dropSession();
+        return;
+      }
+      setSessionPhase("retry");
+    })();
+
     return () => { cancelled = true; };
-  }, [token, user]);
+  }, [token, user, sessionAttempt]);
 
   const socket = useMemo(() => {
-    if (!token || (user && Number(user.must_change_password) === 1)) return null;
+    if (!token || !user || Number(user.must_change_password) === 1) return null;
     return socketUrl
       ? io(socketUrl, { path: "/socket.io", auth: { token }, withCredentials: true })
       : io({ path: "/socket.io", auth: { token }, withCredentials: true });
   }, [token, user]);
+
+  if (token && !user) {
+    return (
+      <div className="login">
+        <div className="card reconnect-card" role="status" aria-live="polite">
+          <img className="login-logo" src="/cpg-logo.png" alt="CPG PARS" />
+          <h1 className="brand">{t.app}</h1>
+          <p className="tag">{t.connectingServer || "در حال اتصال به سرور…"}</p>
+          {sessionPhase === "retry" ? (
+            <>
+              <p className="error">{t.serverDown}</p>
+              <button
+                className="primary"
+                type="button"
+                onClick={() => {
+                  setSessionPhase("connecting");
+                  wakeApi().catch(() => {});
+                  setSessionAttempt((n) => n + 1);
+                }}
+              >
+                {t.retry || "تلاش دوباره"}
+              </button>
+            </>
+          ) : (
+            <div className="reconnect-spin" aria-hidden="true" />
+          )}
+        </div>
+      </div>
+    );
+  }
 
   if (!token || !user) {
     return (
@@ -141,9 +238,10 @@ export default function App() {
         setLocale={setLocale}
         onLogin={(tok, u) => {
           localStorage.setItem("token", tok);
-          try { localStorage.setItem("cpgchat-user", JSON.stringify(u)); } catch { /* */ }
+          persistUser(u);
           setUser(u);
           setToken(tok);
+          setSessionPhase("ready");
         }}
       />
     );
@@ -157,7 +255,7 @@ export default function App() {
         user={user}
         onDone={(u) => {
           setUser(u);
-          try { localStorage.setItem("cpgchat-user", JSON.stringify(u)); } catch { /* */ }
+          persistUser(u);
         }}
       />
     );
@@ -174,7 +272,7 @@ export default function App() {
       onUserUpdate={(u) => {
         if (!u) return;
         setUser(u);
-        try { localStorage.setItem("cpgchat-user", JSON.stringify(u)); } catch { /* */ }
+        persistUser(u);
         if (u.locale && (u.locale === "fa" || u.locale === "en")) setLocale(u.locale);
       }}
       onLogout={() => {
@@ -187,10 +285,7 @@ export default function App() {
             }).catch(() => {});
           }
         } catch { /* */ }
-        localStorage.removeItem("token");
-        localStorage.removeItem("cpgchat-user");
-        setToken("");
-        setUser(null);
+        dropSession();
         socket?.close();
       }}
     />

@@ -443,3 +443,9 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 `);
+
+db.exec(`
+CREATE INDEX IF NOT EXISTS idx_members_user_conv ON members(user_id, conversation_id);
+CREATE INDEX IF NOT EXISTS idx_members_conv_user ON members(conversation_id, user_id);
+CREATE INDEX IF NOT EXISTS idx_conversations_type_id ON conversations(type, id);
+`);

@@ -290,5 +290,7 @@
   "backToChat": "Back to chat",
   "forcePasswordTitle": "Please change your password",
   "forcePasswordHint": "You must replace the temporary password before using the app. This dialog cannot be dismissed until you save a new password.",
-  "connectingServer": "Connecting to server…"
+  "connectingServer": "Connecting to server…",
+  "retry": "Try again",
+  "openingChat": "Opening…"
 }

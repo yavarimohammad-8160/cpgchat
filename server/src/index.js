@@ -240,15 +240,21 @@ function memberIdsOf(cid) {
 function findExistingDm(userA, userB) {
   const a = Number(userA);
   const b = Number(userB);
+  if (!a || !b || a === b) return null;
+  // Indexed lookup, no COUNT(*) over every member row.
   const row = db.prepare(`
     SELECT c.id
     FROM conversations c
-    JOIN members ma ON ma.conversation_id = c.id AND ma.user_id = ?
-    JOIN members mb ON mb.conversation_id = c.id AND mb.user_id = ?
+    INNER JOIN members ma ON ma.conversation_id = c.id AND ma.user_id = ?
+    INNER JOIN members mb ON mb.conversation_id = c.id AND mb.user_id = ?
     WHERE c.type = 'dm'
-      AND (SELECT COUNT(*) FROM members m WHERE m.conversation_id = c.id) = 2
+      AND NOT EXISTS (
+        SELECT 1 FROM members mx
+        WHERE mx.conversation_id = c.id
+          AND mx.user_id NOT IN (?, ?)
+      )
     LIMIT 1
-  `).get(a, b);
+  `).get(a, b, a, b);
   return row ? Number(row.id) : null;
 }
 

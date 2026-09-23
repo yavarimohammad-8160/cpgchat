@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { displayName, initialOf, avatarColor } from "../names.js";
 import UserAvatar from "../UserAvatar.jsx";
 import { apiFetch, wakeApi } from "../apiFetch.js";
@@ -9,9 +9,10 @@ function filterPeople(rows, meId) {
   return list.filter((u) => Number(u.id) !== Number(meId) && Number(u.active) !== 0);
 }
 
-export default function NewChat({ t, token, user, onClose, onOpened, onProfile }) {
+export default function NewChat({ t, token, user, convs, onClose, onOpened, onProfile }) {
   const [tab, setTab] = useState("user");
   const [people, setPeople] = useState(() => filterPeople(getCachedUsers(), user.id));
+  const [loadingPeople, setLoadingPeople] = useState(() => getCachedUsers() == null);
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState(() => new Set());
   const [groupName, setGroupName] = useState("");
@@ -20,18 +21,24 @@ export default function NewChat({ t, token, user, onClose, onOpened, onProfile }
   const [unitKey, setUnitKey] = useState("");
   const [projectKey, setProjectKey] = useState("");
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [openingId, setOpeningId] = useState(null);
+  const [groupBusy, setGroupBusy] = useState(false);
+  const [openingIds, setOpeningIds] = useState(() => new Set());
+  const openingRef = useRef(new Set());
+  const groupBusyRef = useRef(false);
 
   const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json; charset=utf-8" };
 
   useEffect(() => {
     let cancelled = false;
+    // Wake in parallel with whatever is already cached — never block the list on Render.
     wakeApi().catch(() => {});
     const cached = getCachedUsers();
     if (cached) {
       setPeople(filterPeople(cached, user.id));
+      setLoadingPeople(false);
       setError("");
+    } else {
+      setLoadingPeople(true);
     }
     prefetchUsers(token)
       .then((rows) => {
@@ -40,11 +47,24 @@ export default function NewChat({ t, token, user, onClose, onOpened, onProfile }
         setError("");
       })
       .catch(() => {
-        // Only block UI when we have nobody to show; cache-first stays usable.
-        if (!cancelled && !getCachedUsers()) setError(t.serverDown);
+        if (!cancelled && getCachedUsers() == null) setError(t.serverDown);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingPeople(false);
       });
     return () => { cancelled = true; };
   }, [token, user.id, t.serverDown]);
+
+  function existingDm(peerId) {
+    const id = Number(peerId);
+    return (convs || []).find((c) => c.type === "dm" && !c.is_saved && Number(c.peer?.id) === id) || null;
+  }
+
+  function markOpening(id, on) {
+    if (on) openingRef.current.add(id);
+    else openingRef.current.delete(id);
+    setOpeningIds(new Set(openingRef.current));
+  }
 
   const units = useMemo(() => {
     const set = new Set();
@@ -92,33 +112,46 @@ export default function NewChat({ t, token, user, onClose, onOpened, onProfile }
   }
 
   async function create(body, { openingUserId } = {}) {
-    if (busy) return;
-    setBusy(true);
-    if (openingUserId != null) setOpeningId(Number(openingUserId));
+    const opening = openingUserId != null ? Number(openingUserId) : null;
+    if (opening != null) {
+      if (openingRef.current.has(opening)) return;
+      const already = existingDm(opening);
+      if (already) {
+        onOpened(Number(already.id), already);
+        return;
+      }
+      markOpening(opening, true);
+    } else if (groupBusyRef.current) {
+      return;
+    } else {
+      groupBusyRef.current = true;
+      setGroupBusy(true);
+    }
     setError("");
     try {
-      // Wake Render free tier, then use resilient fetch (retries Load failed / cold start).
-      await wakeApi().catch(() => {});
+      // Do not await wakeApi here — a chained health check made one tap feel like several.
+      wakeApi().catch(() => {});
       const res = await apiFetch("/api/conversations", {
         method: "POST",
         headers,
         body: JSON.stringify(body),
-        timeoutMs: 90_000,
-        retries: 3
+        timeoutMs: 20_000,
+        retries: 1
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError(mapError(data.error, res.status));
-        setOpeningId(null);
         return;
       }
-      // Open immediately — parent sets active before awaiting list refresh
       onOpened(Number(data.id), data.conversation);
     } catch (err) {
       setError(`${t.serverDown} ${err.message || ""}`.trim());
-      setOpeningId(null);
     } finally {
-      setBusy(false);
+      if (opening != null) markOpening(opening, false);
+      else {
+        groupBusyRef.current = false;
+        setGroupBusy(false);
+      }
     }
   }
 
@@ -201,7 +234,7 @@ export default function NewChat({ t, token, user, onClose, onOpened, onProfile }
               required
             />
             <p className="hint tight">{t.selectedCount.replace("{n}", String(picked.size))}</p>
-            <button className="primary" type="submit" disabled={busy}>{busy ? "..." : t.createGroup}</button>
+            <button className="primary" type="submit" disabled={groupBusy}>{groupBusy ? "..." : t.createGroup}</button>
           </form>
         ) : null}
 
@@ -246,38 +279,51 @@ export default function NewChat({ t, token, user, onClose, onOpened, onProfile }
               </>
             )}
             <p className="hint tight">{t.selectedCount.replace("{n}", String(picked.size))}</p>
-            <button className="primary" type="submit" disabled={busy}>{busy ? "..." : (t.createChannel || "Create channel")}</button>
+            <button className="primary" type="submit" disabled={groupBusy}>{groupBusy ? "..." : (t.createChannel || "Create channel")}</button>
           </form>
         ) : null}
 
         {showPicker ? (
           <div className="picker-list">
-            {filtered.length === 0 ? (
+            {loadingPeople && filtered.length === 0 ? (
+              <div className="picker-skel" aria-busy="true" aria-label={t.connectingServer || "…"}>
+                {[0, 1, 2, 3, 4, 5].map((i) => <div key={i} className="picker-skel-row" />)}
+              </div>
+            ) : filtered.length === 0 ? (
               <div className="empty">{people.length === 0 ? t.noColleagues : t.emptySearch}</div>
             ) : filtered.map((u) => {
               const label = displayName(u, t, u.email);
-              const selected = picked.has(Number(u.id));
+              const uid = Number(u.id);
+              const selected = picked.has(uid);
+              const opening = openingIds.has(uid);
               return (
                 <button
                   type="button"
                   key={u.id}
-                  className={`picker-row ${selected && multi ? "picked" : ""}`}
+                  className={`picker-row ${selected && multi ? "picked" : ""} ${opening ? "is-opening" : ""}`}
                   onClick={() => {
-                    if (tab === "user") {
-                      if (busy) return;
-                      create({ type: "dm", memberIds: [Number(u.id)] }, { openingUserId: Number(u.id) });
-                    } else toggle(Number(u.id));
+                    if (tab === "user") create({ type: "dm", memberIds: [uid] }, { openingUserId: uid });
+                    else toggle(uid);
                   }}
-                  disabled={busy && tab === "user"}
-                  aria-busy={openingId === Number(u.id) ? "true" : undefined}
+                  aria-busy={opening ? "true" : undefined}
                 >
                   <span
                     className="profile-hit"
                     role="button"
+                    tabIndex={0}
+                    title={t.profile}
+                    aria-label={t.profile}
                     onClick={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
-                      onProfile?.(u.id, e, u);
+                      onProfile?.(uid, e, u);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onProfile?.(uid, e, u);
+                      }
                     }}
                   >
                     {u.avatar_url
@@ -285,21 +331,15 @@ export default function NewChat({ t, token, user, onClose, onOpened, onProfile }
                       : <span className="avatar sm" style={{ background: avatarColor(u.id) }}>{initialOf(u, t)}</span>}
                   </span>
                   <span className="picker-meta">
-                    <strong
-                      className="profile-name-hit"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        onProfile?.(u.id, e, u);
-                      }}
-                    >{label}</strong>
+                    <strong>{label}</strong>
                     <small>
-                      {openingId === Number(u.id)
+                      {opening
                         ? (t.openingChat || t.connectingServer || "…")
                         : (u.unit ? `${u.unit} · ${u.email}` : u.email)}
                     </small>
                   </span>
-                  {multi ? <span className={`check ${selected ? "on" : ""}`} /> : null}
+                  {opening ? <span className="picker-spin" aria-hidden="true" /> : null}
+                  {multi && !opening ? <span className={`check ${selected ? "on" : ""}`} /> : null}
                 </button>
               );
             })}
