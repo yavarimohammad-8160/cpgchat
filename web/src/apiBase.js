@@ -16,14 +16,46 @@ function trimTrailingSlash(s) {
 }
 
 const hostname = typeof window !== "undefined" ? window.location.hostname : "";
-
-/** Empty on localhost / private LAN (Vite proxies /api + /socket.io). */
-export const API_BASE = isLocalDevHost(hostname)
-  ? ""
-  : trimTrailingSlash(import.meta.env.VITE_API_URL || "https://chat-api.cpg-pars.ir");
+const DIRECT_API = trimTrailingSlash(import.meta.env.VITE_API_URL || "https://chat-api.cpg-pars.ir");
 
 /**
- * Join API_BASE with a path that starts with /.
+ * Front host is Cloudflare. API host is Render (216.24.57.0/24), which
+ * Irancell, Zitel and Pishgaman often block. Prefer same-origin /api so the
+ * Pages worker proxies it. MCI can still fall back to DIRECT_API.
+ */
+function preferCloudflareProxy(host) {
+  const h = String(host || "").toLowerCase();
+  if (!h || isLocalDevHost(h)) return false;
+  if (h === "chat-api.cpg-pars.ir") return false;
+  return h === "chat.cpg-pars.ir" || h.endsWith(".pages.dev");
+}
+
+const preferProxy = preferCloudflareProxy(hostname);
+let activeBase = isLocalDevHost(hostname) ? "" : (preferProxy ? "" : DIRECT_API);
+let proxyRejected = false;
+
+export function getApiBase() {
+  return activeBase;
+}
+
+/** Call when same-origin /api answered with the SPA HTML (proxy not in front). */
+export function useDirectApi() {
+  if (!preferProxy || proxyRejected) return false;
+  proxyRejected = true;
+  activeBase = DIRECT_API;
+  return true;
+}
+
+export function isSpaHtmlResponse(res) {
+  const ct = String(res?.headers?.get?.("content-type") || "").toLowerCase();
+  return ct.includes("text/html");
+}
+
+/** @deprecated read getApiBase(); kept for any stale import. */
+export const API_BASE = activeBase;
+
+/**
+ * Join the active API base with a path that starts with /.
  * Absolute http(s) URLs are returned unchanged.
  */
 export function apiUrl(path) {
@@ -31,8 +63,12 @@ export function apiUrl(path) {
   const raw = String(path);
   if (/^https?:\/\//i.test(raw)) return raw;
   const p = raw.startsWith("/") ? raw : `/${raw}`;
-  return `${API_BASE}${p}`;
+  return `${getApiBase()}${p}`;
 }
 
-/** Socket.IO server URL — same host as API in production; same-origin locally. */
-export const socketUrl = API_BASE;
+/** Empty string means same-origin (Vite proxy or Pages worker). */
+export function getSocketUrl() {
+  return getApiBase();
+}
+
+export const socketUrl = activeBase;

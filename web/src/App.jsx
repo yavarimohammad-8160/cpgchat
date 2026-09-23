@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { io } from "socket.io-client";
-import { apiUrl, socketUrl } from "./apiBase.js";
+import { apiUrl, getSocketUrl } from "./apiBase.js";
 import { apiFetch, wakeApi } from "./apiFetch.js";
 import { clearUsersCache } from "./usersCache.js";
 import fa from "./i18n/fa.json";
@@ -195,8 +195,9 @@ export default function App() {
 
   const socket = useMemo(() => {
     if (!token || !user || Number(user.must_change_password) === 1) return null;
-    return socketUrl
-      ? io(socketUrl, { path: "/socket.io", auth: { token }, withCredentials: true })
+    const base = getSocketUrl();
+    return base
+      ? io(base, { path: "/socket.io", auth: { token }, withCredentials: true })
       : io({ path: "/socket.io", auth: { token }, withCredentials: true });
   }, [token, user]);
 

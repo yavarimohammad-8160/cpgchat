@@ -2,7 +2,7 @@
  * Resilient fetch for Render free-tier cold starts.
  * Wraps apiUrl + AbortController timeout + retries on network/502/503/504.
  */
-import { apiUrl } from "./apiBase.js";
+import { apiUrl, isSpaHtmlResponse, useDirectApi } from "./apiBase.js";
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 const RETRY_BACKOFF_MS = [1000, 3000, 8000];
@@ -39,8 +39,8 @@ export async function apiFetch(path, options = {}) {
     ...fetchOpts
   } = options;
 
-  const url = apiUrl(path);
   let lastErr;
+  let htmlFallbackUsed = false;
 
   for (let attempt = 0; attempt <= retries; attempt++) {
     if (outerSignal?.aborted) {
@@ -55,9 +55,22 @@ export async function apiFetch(path, options = {}) {
     if (outerSignal) outerSignal.addEventListener("abort", onOuterAbort, { once: true });
 
     try {
-      const res = await fetch(url, { ...fetchOpts, signal: ctrl.signal });
+      const requestUrl = apiUrl(path);
+      let res = await fetch(requestUrl, { ...fetchOpts, signal: ctrl.signal });
       clearTimeout(timer);
       if (outerSignal) outerSignal.removeEventListener("abort", onOuterAbort);
+
+      // Pages served index.html for /api — proxy isn't active. Try Render once.
+      if (!htmlFallbackUsed && isSpaHtmlResponse(res) && useDirectApi()) {
+        htmlFallbackUsed = true;
+        const ctrl2 = new AbortController();
+        const timer2 = setTimeout(() => ctrl2.abort(), timeoutMs);
+        try {
+          res = await fetch(apiUrl(path), { ...fetchOpts, signal: ctrl2.signal });
+        } finally {
+          clearTimeout(timer2);
+        }
+      }
 
       if (RETRY_STATUSES.has(res.status) && attempt < retries) {
         onRetry?.(attempt + 1, { status: res.status });
