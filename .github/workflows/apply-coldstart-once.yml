@@ -1,0 +1,23 @@
+name: apply-coldstart-once
+on:
+  workflow_dispatch: {}
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply client cold-start patches
+        run: node scripts/apply-coldstart-client-patch.mjs
+      - name: Commit if changed
+        run: |
+          git config user.name "cpg-keepalive"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes"
+          else
+            git commit -m "fix(web): apply cold-start client patches (Admin/Shell/i18n)"
+            git push
+          fi
