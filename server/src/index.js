@@ -17,6 +17,14 @@ import {
   deleteSubscription,
   notifyUser
 } from "./push.js";
+import {
+  FILE_MAX_BYTES,
+  filesStorageReady,
+  githubPathFor,
+  putGithubFile,
+  openGithubFile,
+  deleteGithubFile
+} from "./githubFiles.js";
 
 const PORT = Number(process.env.PORT || 8787);
 const WEB_ORIGIN = process.env.WEB_ORIGIN || process.env.CORS_ORIGIN || "http://localhost:5173";
@@ -187,15 +195,8 @@ function displayFileName(name, mime, size) {
 }
 
 const upload = multer({
-  storage: multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, UPLOAD_DIR),
-    filename: (_req, file, cb) => {
-      const decoded = decodeUtf8Filename(file.originalname);
-      const ext = (path.extname(decoded) || path.extname(file.originalname) || "").toLowerCase();
-      cb(null, `${Date.now()}-${Math.random().toString(16).slice(2)}${ext}`);
-    }
-  }),
-  limits: { fileSize: 50 * 1024 * 1024 },
+  storage: multer.memoryStorage(),
+  limits: { fileSize: FILE_MAX_BYTES },
   defParamCharset: "utf8",
   fileFilter: (_req, file, cb) => {
     const decoded = decodeUtf8Filename(file.originalname);
@@ -2031,7 +2032,7 @@ app.post("/api/conversations/:id/files", authMiddleware, (req, res) => {
   upload.single("file")(req, res, (err) => {
     if (err) {
       if (err.code === "LIMIT_FILE_SIZE") {
-        return res.status(413).json({ error: "file_too_large", message: "File exceeds 50 MB limit" });
+        return res.status(413).json({ error: "file_too_large", message: "File exceeds 25 MB limit" });
       }
       if (err.message === "file_type_not_allowed" || err.code === "file_type_not_allowed") {
         return res.status(400).json({
@@ -2042,30 +2043,56 @@ app.post("/api/conversations/:id/files", authMiddleware, (req, res) => {
       return res.status(400).json({ error: err.message || "upload_failed", message: err.message || "upload_failed" });
     }
     if (!req.file) return res.status(400).json({ error: "no_file", message: "No file received" });
-    const original = decodeUtf8Filename(req.file.originalname);
-    const storedName = original && !isMojibakeName(original) ? original : req.file.originalname;
-    const fileInfo = db.prepare(
-      "INSERT INTO files (owner_id, name, mime, size, path) VALUES (?, ?, ?, ?, ?)"
-    ).run(req.user.id, storedName, req.file.mimetype, req.file.size, req.file.filename);
-    const fileId = Number(fileInfo.lastInsertRowid);
-    let durationSec = null;
-    const durRaw = req.body?.duration_sec ?? req.body?.durationSec;
-    if (durRaw != null && durRaw !== "") {
-      const n = Number(durRaw);
-      if (Number.isFinite(n) && n > 0 && n < 86400) durationSec = Math.round(n);
+    if (!filesStorageReady()) {
+      return res.status(503).json({ error: "files_storage_unconfigured", message: "File storage is not configured" });
     }
-    const msgInfo = db.prepare(
-      "INSERT INTO messages (conversation_id, sender_id, body, file_id, duration_sec) VALUES (?, ?, ?, ?, ?)"
-    ).run(cid, req.user.id, null, fileId, durationSec);
-    const mid = Number(msgInfo.lastInsertRowid);
-    markConversationRead(cid, req.user.id, mid);
-    const msg = presentMessage(loadMessageRow(mid), req.user.id);
-    res.status(201).json(msg);
-    setImmediate(() => {
-      try { emitMessageNew(cid, mid); } catch (err) { console.error("emit file message", err); }
+    storeConversationFile(req, res, cid).catch((e) => {
+      console.error("store chat file", e?.message || e);
+      if (!res.headersSent) res.status(502).json({ error: "upload_failed", message: "Could not store file" });
     });
   });
 });
+
+async function storeConversationFile(req, res, cid) {
+  const original = decodeUtf8Filename(req.file.originalname);
+  const storedName = original && !isMojibakeName(original) ? original : req.file.originalname;
+  const fileInfo = db.prepare(
+    "INSERT INTO files (owner_id, name, mime, size, path) VALUES (?, ?, ?, ?, ?)"
+  ).run(req.user.id, storedName, req.file.mimetype, req.file.size, "pending");
+  const fileId = Number(fileInfo.lastInsertRowid);
+  const ghPath = githubPathFor(fileId, storedName);
+  try {
+    await putGithubFile(ghPath, req.file.buffer);
+    db.prepare("UPDATE files SET path = ?, github_path = ? WHERE id = ?").run(ghPath, ghPath, fileId);
+  } catch (err) {
+    db.prepare("DELETE FROM files WHERE id = ?").run(fileId);
+    const code = err?.code === "files_storage_unconfigured" ? 503 : err?.code === "LIMIT_FILE_SIZE" ? 413 : 502;
+    console.error("github upload", err?.status || "", err?.message || err);
+    if (!res.headersSent) {
+      res.status(code).json({
+        error: code === 413 ? "file_too_large" : code === 503 ? "files_storage_unconfigured" : "upload_failed",
+        message: code === 413 ? "File exceeds 25 MB limit" : "Could not store file"
+      });
+    }
+    return;
+  }
+  let durationSec = null;
+  const durRaw = req.body?.duration_sec ?? req.body?.durationSec;
+  if (durRaw != null && durRaw !== "") {
+    const n = Number(durRaw);
+    if (Number.isFinite(n) && n > 0 && n < 86400) durationSec = Math.round(n);
+  }
+  const msgInfo = db.prepare(
+    "INSERT INTO messages (conversation_id, sender_id, body, file_id, duration_sec) VALUES (?, ?, ?, ?, ?)"
+  ).run(cid, req.user.id, null, fileId, durationSec);
+  const mid = Number(msgInfo.lastInsertRowid);
+  markConversationRead(cid, req.user.id, mid);
+  const msg = presentMessage(loadMessageRow(mid), req.user.id);
+  res.status(201).json(msg);
+  setImmediate(() => {
+    try { emitMessageNew(cid, mid); } catch (err) { console.error("emit file message", err); }
+  });
+}
 
 app.delete("/api/conversations/:id/messages/:messageId", authMiddleware, (req, res) => {
   try {
@@ -2085,7 +2112,10 @@ app.delete("/api/conversations/:id/messages/:messageId", authMiddleware, (req, r
       const still = db.prepare("SELECT COUNT(*) AS n FROM messages WHERE file_id = ? AND IFNULL(deleted, 0) = 0").get(fileId);
       if (Number(still?.n || 0) === 0) {
         const file = db.prepare("SELECT * FROM files WHERE id = ?").get(fileId);
-        if (file?.path) {
+        const gh = file?.github_path || (String(file?.path || "").startsWith("uploads/") ? file.path : "");
+        if (gh) {
+          deleteGithubFile(gh).catch((err) => console.error("github delete", err?.message || err));
+        } else if (file?.path) {
           try { fs.unlinkSync(path.join(UPLOAD_DIR, file.path)); } catch { /* missing on disk */ }
         }
         db.prepare("DELETE FROM files WHERE id = ?").run(fileId);
@@ -2282,11 +2312,56 @@ app.get("/api/files", authMiddleware, (req, res) => {
 app.get("/api/files/:id", authMiddleware, (req, res) => {
   const file = db.prepare("SELECT * FROM files WHERE id = ?").get(Number(req.params.id));
   if (!file) return res.status(404).end();
-  const full = path.join(UPLOAD_DIR, file.path);
-  if (!file.path || !fs.existsSync(full)) return res.status(404).json({ error: "file_missing" });
+  const member = db.prepare(`
+    SELECT 1 AS ok FROM messages m
+    JOIN members mem ON mem.conversation_id = m.conversation_id
+    WHERE m.file_id = ? AND mem.user_id = ?
+    LIMIT 1
+  `).get(file.id, req.user.id);
+  const allowed = !!member || Number(file.owner_id) === Number(req.user.id) || req.user.role === "admin";
+  if (!allowed) return res.status(403).json({ error: "forbidden" });
+  const gh = file.github_path || (String(file.path || "").startsWith("uploads/") ? file.path : "");
+  if (gh) {
+    if (!/^uploads\/\d{4}\/\d{2}\/[A-Za-z0-9._-]+$/.test(gh)) return res.status(404).json({ error: "file_missing" });
+    streamGithubFile(res, file, gh).catch((err) => {
+      console.error("github download", err?.status || "", err?.message || err);
+      if (!res.headersSent) res.status(502).json({ error: "file_missing" });
+    });
+    return;
+  }
+  const full = path.join(UPLOAD_DIR, file.path || "");
+  if (!file.path || file.path.includes("..") || !fs.existsSync(full)) return res.status(404).json({ error: "file_missing" });
   const downloadName = displayFileName(file.name, file.mime, file.size);
   res.download(full, downloadName);
 });
+
+async function streamGithubFile(res, file, ghPath) {
+  const upstream = await openGithubFile(ghPath);
+  const downloadName = displayFileName(file.name, file.mime, file.size);
+  const mime = file.mime || "application/octet-stream";
+  const inline = /^(image|audio|video)\//.test(mime);
+  const fallback = String(downloadName || "file").replace(/[^\x20-\x7E]/g, "_").replace(/["\\]/g, "_") || "file";
+  const star = encodeURIComponent(downloadName || "file");
+  res.status(200);
+  res.setHeader("Content-Type", mime);
+  res.setHeader("Content-Disposition", `${inline ? "inline" : "attachment"}; filename="${fallback}"; filename*=UTF-8''${star}`);
+  res.setHeader("Cache-Control", "private, no-store");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  const len = upstream.headers.get("content-length");
+  if (len) res.setHeader("Content-Length", len);
+  if (!upstream.body) {
+    res.end();
+    return;
+  }
+  const { Readable } = await import("node:stream");
+  const stream = Readable.fromWeb(upstream.body);
+  stream.on("error", () => {
+    if (!res.headersSent) res.status(502).end();
+    else res.destroy();
+  });
+  res.on("close", () => stream.destroy());
+  stream.pipe(res);
+}
 
 app.get("/api/call-logs", authMiddleware, (req, res) => {
   try {

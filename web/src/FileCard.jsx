@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { apiUrl } from "./apiBase.js";
+import { fileApiUrl } from "./apiBase.js";
 import { saveBlob } from "./saveFile.js";
 
 const LABELS = {
@@ -41,7 +41,7 @@ function useAuthBlobUrl(fileId, token) {
     let dead = false;
     let objectUrl = "";
     if (!fileId || !token) return undefined;
-    fetch(apiUrl(`/api/files/${fileId}`), { headers: { Authorization: `Bearer ${token}` } })
+    fetch(fileApiUrl(`/api/files/${fileId}`), { headers: { Authorization: `Bearer ${token}` } })
       .then((r) => (r.ok ? r.blob() : Promise.reject()))
       .then((b) => {
         if (dead) return;
@@ -236,7 +236,7 @@ export default function FileCard({ message: m, token, t, onPlayed }) {
   );
 
   async function download() {
-    const res = await fetch(apiUrl(`/api/files/${m.file_id}`), {
+    const res = await fetch(fileApiUrl(`/api/files/${m.file_id}`), {
       headers: { Authorization: `Bearer ${token}` }
     });
     if (!res.ok) return;

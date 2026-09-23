@@ -57,15 +57,24 @@ API: http://localhost:8787
 3. کاربر تست بساز، رمزش را عوض کن، غیرفعال و دوباره فعال کن.
 4. آخرین ادمین فعال را نمی‌شود غیرفعال کرد. کاربر غیرفعال وارد نمی‌شود.
 
-## فایل‌ها روی Render
+## ذخیرهٔ فایل، عکس و وویس
 
-آپلود عکس، فایل، آواتار و وویس روی دیسک سرور ذخیره می‌شود. روی Render دیسک پیش‌فرض موقت است و با خواب یا ری‌استارت سرویس پاک می‌شود. برای پروداکشن یک **Disk پایدار** بسازید و این متغیر را روی سرویس `chat-api` بگذارید:
+این‌ها روی دیسک Render، Mega یا R2 ذخیره نمی‌شوند. API آن‌ها را در ریپوی خصوصی [`cpgchat-files`](https://github.com/yavarimohammad-8160/cpgchat-files) می‌نویسد، با مسیر `uploads/YYYY/MM/<id>-<name>`. در D1 فقط نام، نوع، حجم و `github_path` می‌ماند. همکار لینک `github.com` نمی‌بیند؛ دانلود فقط برای کاربر واردشده از `GET /api/files/:id` روی `https://chat-api.cpg-pars.ir` استریم می‌شود. سقف هر فایل ۲۵ مگابایت است. داخل آن ریپو چیزی جز خود فایل آپلودشده نگذارید.
+
+توکن را در کد، لاگ یا گیت نگذارید. ساختن آن:
+
+1. GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token.
+2. Repository access: **Only select repositories** و فقط `cpgchat-files`.
+3. Permissions → Repository permissions → **Contents: Read and write**. بقیه No access.
+4. توکن را فقط در Environment سرویس Render (`chat-api`) بگذارید:
 
 ```
-UPLOAD_DIR=/var/data/uploads
+GITHUB_FILES_TOKEN=github_pat_...
+GITHUB_FILES_OWNER=yavarimohammad-8160
+GITHUB_FILES_REPO=cpgchat-files
 ```
 
-مسیر باید داخل دیسک mountشده باشد (معمولاً `/var/data`). بدون این، فایل بعد از خواب سرور دیگر باز نمی‌شود.
+ریپو باید Private باشد. اگر توکن نباشد آپلود با خطای پیکربندی رد می‌شود و توکن در پاسخ نمی‌آید.
 
 ## تماس (WebRTC)
 

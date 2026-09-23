@@ -74,7 +74,7 @@ export default function ProfileModal({ t, token, me, userId, seed, onlineHint, o
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         const code = data.error || "";
-        if (res.status === 413 || code === "file_too_large") setError(`${t.fileTooLarge} (413)`);
+        if (res.status === 413 || code === "file_too_large") setError(t.avatarTooLarge || t.avatarHint || t.fileTooLarge);
         else if (code === "avatar_type_not_allowed" || code === "file_type_not_allowed") setError(data.message || t.fileTypeInvalid);
         else setError(data.message || data.error || `${t.errorGeneric} (${res.status})`);
         return;

@@ -262,6 +262,14 @@ try {
 }
 
 try {
+  if (!tableColumns("files").includes("github_path")) {
+    db.exec("ALTER TABLE files ADD COLUMN github_path TEXT");
+  }
+} catch (err) {
+  const msg = String(err?.message || err);
+  if (!/duplicate column/i.test(msg)) console.warn("migrate files.github_path:", msg);
+}
+try {
   if (!tableColumns("messages").includes("deleted")) {
     db.exec("ALTER TABLE messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0");
   }

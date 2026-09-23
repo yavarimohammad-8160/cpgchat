@@ -10,7 +10,7 @@ import { cropSquareFile } from "../cropAvatar.js";
 import { displayName, initialOf, isBrokenName, avatarColor } from "../names.js";
 import UserAvatar from "../UserAvatar.jsx";
 import ProfileModal from "./ProfileModal.jsx";
-import { apiUrl, directApiUrl, uploadUrl, isSpaHtmlResponse } from "../apiBase.js";
+import { apiUrl, directApiUrl, uploadUrl, fileApiUrl, isSpaHtmlResponse } from "../apiBase.js";
 import { apiFetch, wakeApi } from "../apiFetch.js";
 import { prefetchUsers } from "../usersCache.js";
 import { subscribePush, unsubscribePush } from "../pushClient.js";
@@ -1170,7 +1170,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     }
   }
 
-  const FILE_MAX_BYTES = 50 * 1024 * 1024;
+  const FILE_MAX_BYTES = 25 * 1024 * 1024;
   const ALLOWED_FILE_EXT = new Set([
     ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
     ".zip", ".rar", ".7z",
@@ -1524,9 +1524,9 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   }
 
   async function downloadSharedFile(f) {
-    const res = await fetch(apiUrl(`/api/files/${f.id}`), { headers: { Authorization: `Bearer ${token}` } });
+    const res = await fetch(fileApiUrl(`/api/files/${f.id}`), { headers: { Authorization: `Bearer ${token}` } });
     if (!res.ok) {
-      setFlash(t.serverDown);
+      setFlash(`${t.serverDown} (${res.status})`);
       return;
     }
     const blob = await res.blob();

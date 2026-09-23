@@ -81,6 +81,11 @@ export function uploadUrl(path) {
   return directApiUrl(path);
 }
 
+/** Chat file bytes (upload and download) go to the API host, not the Pages proxy. */
+export function fileApiUrl(path) {
+  return uploadUrl(path);
+}
+
 /** Socket.IO goes straight to the API host over wss, never through the Pages /api proxy. */
 export function getSocketUrl() {
   if (isLocalDevHost(hostname)) return "";
