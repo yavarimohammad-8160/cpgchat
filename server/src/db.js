@@ -1,145 +1,188 @@
+/**
+ * CPGChat DB layer.
+ *
+ * Default: local sql.js file SQLite (unchanged for local/dev).
+ * When CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN are set, use Cloudflare D1
+ * HTTP API via a sync curl client (see db-d1.js). Optional D1_DATABASE_ID
+ * (default 4a3c947d-128b-40bb-b26e-72051b622ed8).
+ *
+ * Interface stays sync: db.prepare().get/all/run, db.exec, db.pragma.
+ */
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import initSqlJs from "sql.js";
+import { createD1Db, DEFAULT_D1_DATABASE_ID } from "./db-d1.js";
 
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "../..");
-const dbPath = process.env.DB_PATH || path.join(rootDir, "data", "cpgchat.db");
-fs.mkdirSync(path.dirname(dbPath), { recursive: true });
 
-const SQL = await initSqlJs({
-  locateFile: (file) => path.join(path.dirname(require.resolve("sql.js")), file)
-});
+const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+const apiToken = process.env.CLOUDFLARE_API_TOKEN;
+const useD1 = Boolean(accountId && apiToken);
+const d1DatabaseId = process.env.D1_DATABASE_ID || DEFAULT_D1_DATABASE_ID;
 
-const raw = fs.existsSync(dbPath)
-  ? new SQL.Database(fs.readFileSync(dbPath))
-  : new SQL.Database();
+/** @type {{ prepare: Function, exec: Function, pragma: Function }} */
+let db;
+/** @type {string} */
+let dbPath;
+/** @type {() => string} */
+let flushDbImpl;
 
-function persist() {
+if (useD1) {
+  const d1 = createD1Db({
+    accountId,
+    apiToken,
+    databaseId: d1DatabaseId
+  });
+  db = d1.db;
+  dbPath = d1.dbPath; // e.g. d1:<uuid>
+  flushDbImpl = d1.flushDb;
+  console.log(`[CPGChat] Using Cloudflare D1 (${dbPath})`);
+} else {
+  dbPath =
+    process.env.DB_PATH ||
+    (fs.existsSync("/var/data")
+      ? path.join("/var/data", "cpgchat.db")
+      : path.join(rootDir, "data", "cpgchat.db"));
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-  fs.writeFileSync(dbPath, Buffer.from(raw.export()));
-}
 
-function toNumber(v) {
-  if (typeof v === "bigint") return Number(v);
-  return v;
-}
+  const SQL = await initSqlJs({
+    locateFile: (file) => path.join(path.dirname(require.resolve("sql.js")), file)
+  });
 
-function coerceValue(v) {
-  if (typeof v === "bigint") return Number(v);
-  return v;
-}
+  const raw = fs.existsSync(dbPath)
+    ? new SQL.Database(fs.readFileSync(dbPath))
+    : new SQL.Database();
 
-function coerceRow(row) {
-  if (!row) return undefined;
-  const out = {};
-  for (const [k, v] of Object.entries(row)) out[k] = coerceValue(v);
-  return out;
-}
-
-function sanitizeBindValue(v) {
-  if (v === undefined) return null;
-  if (typeof v === "bigint") return Number(v);
-  if (typeof v === "boolean") return v ? 1 : 0;
-  return v;
-}
-
-/** Positional `?` via .get(a, b) or .get([a, b]); named `@name` / `:name` / `$name` via object. */
-function normalizeParams(args) {
-  if (!args.length) return null;
-  if (args.length === 1 && Array.isArray(args[0])) {
-    return args[0].map(sanitizeBindValue);
+  function persist() {
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    fs.writeFileSync(dbPath, Buffer.from(raw.export()));
   }
-  const first = args[0];
-  if (
-    first &&
-    typeof first === "object" &&
-    !Array.isArray(first) &&
-    !(first instanceof Date) &&
-    !Buffer.isBuffer(first)
-  ) {
-    const mapped = {};
-    for (const [k, v] of Object.entries(first)) {
-      const key = /^[@:$]/.test(k) ? k : `@${k}`;
-      mapped[key] = sanitizeBindValue(v);
+
+  function toNumber(v) {
+    if (typeof v === "bigint") return Number(v);
+    return v;
+  }
+
+  function coerceValue(v) {
+    if (typeof v === "bigint") return Number(v);
+    return v;
+  }
+
+  function coerceRow(row) {
+    if (!row) return undefined;
+    const out = {};
+    for (const [k, v] of Object.entries(row)) out[k] = coerceValue(v);
+    return out;
+  }
+
+  function sanitizeBindValue(v) {
+    if (v === undefined) return null;
+    if (typeof v === "bigint") return Number(v);
+    if (typeof v === "boolean") return v ? 1 : 0;
+    return v;
+  }
+
+  /** Positional `?` via .get(a, b) or .get([a, b]); named `@name` / `:name` / `$name` via object. */
+  function normalizeParams(args) {
+    if (!args.length) return null;
+    if (args.length === 1 && Array.isArray(args[0])) {
+      return args[0].map(sanitizeBindValue);
     }
-    return mapped;
+    const first = args[0];
+    if (
+      first &&
+      typeof first === "object" &&
+      !Array.isArray(first) &&
+      !(first instanceof Date) &&
+      !Buffer.isBuffer(first)
+    ) {
+      const mapped = {};
+      for (const [k, v] of Object.entries(first)) {
+        const key = /^[@:$]/.test(k) ? k : `@${k}`;
+        mapped[key] = sanitizeBindValue(v);
+      }
+      return mapped;
+    }
+    return args.map(sanitizeBindValue);
   }
-  return args.map(sanitizeBindValue);
-}
 
-function bindStmt(stmt, params) {
-  if (params == null) return;
-  if (Array.isArray(params)) {
-    if (params.length) stmt.bind(params);
-    return;
+  function bindStmt(stmt, params) {
+    if (params == null) return;
+    if (Array.isArray(params)) {
+      if (params.length) stmt.bind(params);
+      return;
+    }
+    if (Object.keys(params).length) stmt.bind(params);
   }
-  if (Object.keys(params).length) stmt.bind(params);
-}
 
-function scalar(sql) {
-  const result = raw.exec(sql);
-  const v = result[0]?.values?.[0]?.[0];
-  return toNumber(v ?? 0);
-}
+  function scalar(sql) {
+    const result = raw.exec(sql);
+    const v = result[0]?.values?.[0]?.[0];
+    return toNumber(v ?? 0);
+  }
 
-function prepare(sql) {
-  return {
-    get(...args) {
-      const stmt = raw.prepare(sql);
-      try {
-        bindStmt(stmt, normalizeParams(args));
-        return stmt.step() ? coerceRow(stmt.getAsObject()) : undefined;
-      } finally {
-        stmt.free();
+  function prepare(sql) {
+    return {
+      get(...args) {
+        const stmt = raw.prepare(sql);
+        try {
+          bindStmt(stmt, normalizeParams(args));
+          return stmt.step() ? coerceRow(stmt.getAsObject()) : undefined;
+        } finally {
+          stmt.free();
+        }
+      },
+      all(...args) {
+        const stmt = raw.prepare(sql);
+        try {
+          bindStmt(stmt, normalizeParams(args));
+          const rows = [];
+          while (stmt.step()) rows.push(coerceRow(stmt.getAsObject()));
+          return rows;
+        } finally {
+          stmt.free();
+        }
+      },
+      run(...args) {
+        const stmt = raw.prepare(sql);
+        try {
+          bindStmt(stmt, normalizeParams(args));
+          stmt.step();
+        } finally {
+          stmt.free();
+        }
+        const lastInsertRowid = Number(scalar("SELECT last_insert_rowid()"));
+        const changes = Number(scalar("SELECT changes()"));
+        persist();
+        return { lastInsertRowid, changes };
       }
-    },
-    all(...args) {
-      const stmt = raw.prepare(sql);
-      try {
-        bindStmt(stmt, normalizeParams(args));
-        const rows = [];
-        while (stmt.step()) rows.push(coerceRow(stmt.getAsObject()));
-        return rows;
-      } finally {
-        stmt.free();
-      }
-    },
-    run(...args) {
-      const stmt = raw.prepare(sql);
-      try {
-        bindStmt(stmt, normalizeParams(args));
-        stmt.step();
-      } finally {
-        stmt.free();
-      }
-      const lastInsertRowid = Number(scalar("SELECT last_insert_rowid()"));
-      const changes = Number(scalar("SELECT changes()"));
+    };
+  }
+
+  db = {
+    prepare,
+    exec(sql) {
+      raw.exec(sql);
       persist();
-      return { lastInsertRowid, changes };
-    }
+    },
+    pragma() {}
+  };
+
+  flushDbImpl = () => {
+    persist();
+    return dbPath;
   };
 }
 
-export const db = {
-  prepare,
-  exec(sql) {
-    raw.exec(sql);
-    persist();
-  },
-  pragma() {}
-};
-
+export { db };
 export const paths = { dbPath, rootDir };
-
 export function flushDb() {
-  persist();
-  return dbPath;
+  return flushDbImpl();
 }
-
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS users (
@@ -212,7 +255,6 @@ try {
   if (!/duplicate column/i.test(msg)) console.warn("migrate users.must_change_password:", msg);
 }
 
-
 try {
   if (!tableColumns("messages").includes("deleted")) {
     db.exec("ALTER TABLE messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0");
@@ -249,7 +291,6 @@ try {
   if (!/duplicate column/i.test(msg)) console.warn("migrate users.avatar_path:", msg);
 }
 
-
 try {
   const ddl = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'conversations'").get();
   const sql = String(ddl?.sql || "");
@@ -272,7 +313,6 @@ ALTER TABLE conversations__mig RENAME TO conversations;
   const msg = String(err?.message || err);
   if (!/already exists/i.test(msg)) console.warn("migrate conversations.saved:", msg);
 }
-
 
 try {
   if (!tableColumns("messages").includes("mentions")) {
@@ -397,4 +437,3 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 `);
-
