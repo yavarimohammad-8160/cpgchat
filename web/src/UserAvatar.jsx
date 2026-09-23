@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { initialOf, avatarColor } from "./names.js";
+import { apiUrl } from "./apiBase.js";
 
 /** Telegram-like avatar: auth-fetched image if url, else colored initial circle. */
 export default function UserAvatar({ user, t, token, size = "", className = "", title }) {
@@ -19,7 +20,7 @@ export default function UserAvatar({ user, t, token, size = "", className = "", 
       setBlobUrl("");
       return undefined;
     }
-    fetch(url, { headers: { Authorization: `Bearer ${token}` } })
+    fetch(apiUrl(url), { headers: { Authorization: `Bearer ${token}` } })
       .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(String(r.status)))))
       .then((b) => {
         if (dead) return;
