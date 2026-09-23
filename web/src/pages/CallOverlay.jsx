@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { avatarColor, initialOf, displayName } from "../names.js";
 
-function waitIceGather(pc, ms = 1600) {
+function waitIceGather(pc, ms = 4000) {
   if (!pc || pc.iceGatheringState === "complete") return Promise.resolve();
   return new Promise((resolve) => {
     let done = false;
@@ -77,6 +77,7 @@ export default function CallOverlay({ t, socket, call, iceServers, onEnd, onSend
   const startedAt = useRef(new Date().toISOString());
   const connectedAt = useRef(0);
   const makingOffer = useRef(false);
+  const iceRestarted = useRef(false);
 
   const [status, setStatus] = useState(call.role === "callee" ? "ringing" : "calling");
   const [muted, setMuted] = useState(false);
@@ -220,7 +221,17 @@ export default function CallOverlay({ t, socket, call, iceServers, onEnd, onSend
         setStatus("connected");
         attachRemote();
       }
-      if (st === "failed" && !ended.current) hangup("failed");
+      if ((st === "failed" || st === "disconnected") && !ended.current) {
+        if (!iceRestarted.current) {
+          iceRestarted.current = true;
+          try { pc.restartIce(); } catch { /* */ }
+          setTimeout(() => {
+            if (!ended.current && pc.connectionState !== "connected") hangup("failed");
+          }, 8000);
+          return;
+        }
+        if (st === "failed") hangup("failed");
+      }
     };
 
     pcRef.current = pc;
@@ -240,14 +251,6 @@ export default function CallOverlay({ t, socket, call, iceServers, onEnd, onSend
       const existing = pc.getSenders().find((s) => s.track?.kind === track.kind);
       if (existing) await existing.replaceTrack(track);
       else pc.addTrack(track, stream);
-    }
-
-    // Reserve a single video sender slot for later screen-share on audio calls
-    if (!wantVideo && !pc.getSenders().some((s) => s.track?.kind === "video" || (!s.track && pc.getTransceivers().some((tr) => tr.sender === s && tr.receiver?.track?.kind === "video")))) {
-      const hasVideoTransceiver = pc.getTransceivers().some((tr) => tr.receiver?.track?.kind === "video" || tr.sender?.track?.kind === "video");
-      if (!hasVideoTransceiver) {
-        try { pc.addTransceiver("video", { direction: "sendrecv" }); } catch { /* */ }
-      }
     }
 
     wireLocalPreview();

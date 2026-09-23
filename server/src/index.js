@@ -2332,22 +2332,39 @@ app.post("/api/call-logs", authMiddleware, (req, res) => {
   }
 });
 
-app.get("/api/call/ice", authMiddleware, (_req, res) => {
+function buildIceServers() {
   const iceServers = [
-    { urls: "stun:stun.l.google.com:19302" },
-    { urls: "stun:stun1.l.google.com:19302" },
-    { urls: "stun:stun.cloudflare.com:3478" }
+    { urls: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }
   ];
-  const turnUrl = process.env.TURN_URL || "";
+  const turnUrl = String(process.env.TURN_URL || "").trim();
   if (turnUrl) {
-    const urls = String(turnUrl).split(",").map((s) => s.trim()).filter(Boolean);
     iceServers.push({
-      urls: urls.length > 1 ? urls : urls[0],
+      urls: turnUrl.split(",").map((s) => s.trim()).filter(Boolean),
       username: process.env.TURN_USER || "",
       credential: process.env.TURN_PASS || ""
     });
+    return iceServers;
   }
-  res.json({ iceServers });
+  // Public Open Relay static-auth (TURN REST). TCP/443 so mobile networks
+  // that block UDP can still relay audio and video.
+  const secret = process.env.TURN_SECRET || "openrelayprojectsecret";
+  const host = process.env.TURN_HOST || "staticauth.openrelay.metered.ca";
+  const username = `${Math.floor(Date.now() / 1000) + 24 * 3600}:cpgchat`;
+  const credential = crypto.createHmac("sha1", secret).update(username).digest("base64");
+  iceServers.push({
+    urls: [
+      `turns:${host}:443?transport=tcp`,
+      `turn:${host}:443?transport=tcp`,
+      `turn:${host}:80?transport=tcp`
+    ],
+    username,
+    credential
+  });
+  return iceServers;
+}
+
+app.get("/api/call/ice", authMiddleware, (_req, res) => {
+  res.json({ iceServers: buildIceServers() });
 });
 
 app.use((err, _req, res, _next) => {

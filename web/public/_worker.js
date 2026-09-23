@@ -22,19 +22,9 @@ export default {
       const target = new URL(request.url);
       target.hostname = ORIGIN_HOST;
       target.protocol = "https:";
-      const upgrade = request.headers.get("Upgrade") || "";
-      if (upgrade.toLowerCase() === "websocket") {
-        return fetch(target, request);
-      }
-      const headers = new Headers(request.headers);
-      headers.delete("host");
-      return fetch(target, {
-        method: request.method,
-        headers,
-        body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
-        redirect: "manual",
-        cf: { cacheTtl: 0, cacheEverything: false }
-      });
+      // Pass the original request so multipart uploads and WebSocket upgrades
+      // keep their body. Rebuilding the body stream drops photos, files and voice.
+      return fetch(target, request);
     }
 
     if (!env.ASSETS) return new Response("assets binding missing", { status: 500 });

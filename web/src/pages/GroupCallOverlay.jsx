@@ -3,7 +3,7 @@ import { avatarColor, initialOf, displayName } from "../names.js";
 
 const MAX_PEERS = 8;
 
-function waitIceGather(pc, ms = 1600) {
+function waitIceGather(pc, ms = 4000) {
   if (!pc || pc.iceGatheringState === "complete") return Promise.resolve();
   return new Promise((resolve) => {
     let done = false;
@@ -250,9 +250,6 @@ export default function GroupCallOverlay({
       const existing = pc.getSenders().find((s) => s.track?.kind === track.kind);
       if (existing) await existing.replaceTrack(track);
       else pc.addTrack(track, stream);
-    }
-    if (!videoWanted.current && !pc.getTransceivers().some((tr) => tr.receiver?.track?.kind === "video" || tr.sender?.track?.kind === "video")) {
-      try { pc.addTransceiver("video", { direction: "sendrecv" }); } catch { /* */ }
     }
   }
 

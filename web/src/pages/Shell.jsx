@@ -10,7 +10,7 @@ import { cropSquareFile } from "../cropAvatar.js";
 import { displayName, initialOf, isBrokenName, avatarColor } from "../names.js";
 import UserAvatar from "../UserAvatar.jsx";
 import ProfileModal from "./ProfileModal.jsx";
-import { apiUrl } from "../apiBase.js";
+import { apiUrl, directApiUrl, isSpaHtmlResponse } from "../apiBase.js";
 import { apiFetch, wakeApi } from "../apiFetch.js";
 import { prefetchUsers } from "../usersCache.js";
 import { subscribePush, unsubscribePush } from "../pushClient.js";
@@ -1213,27 +1213,14 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       const fd = new FormData();
       fd.append("file", file);
       try {
-        const res = await fetch(apiUrl(`/api/conversations/${active}/files`), {
-          method: "POST",
-          headers: { Authorization: `Bearer ${token}` },
-          body: fd
-        });
-        if (!res.ok) {
-          const data = await res.json().catch(() => ({}));
-          const code = data.error || "";
+        const res = await postForm(`/api/conversations/${active}/files`, fd);
+        try {
+          await takeSavedMessage(res);
+        } catch (err) {
+          const code = err.code || "";
           if (code === "file_type_not_allowed") errors.push(`${file.name}: ${t.fileTypeInvalid}`);
           else if (code === "file_too_large") errors.push(`${file.name}: ${t.fileTooLarge}`);
-          else errors.push(`${file.name}: ${data.message || t.errorGeneric}`);
-        } else {
-          const saved = await res.json().catch(() => null);
-          if (saved?.id) {
-            setMessages((m) => {
-              if (m.some((row) => Number(row.id) === Number(saved.id))) return m;
-              const next = [...m, saved];
-              writeMsgCache(active, next);
-              return next;
-            });
-          }
+          else errors.push(`${file.name}: ${err.message || t.errorGeneric}`);
         }
       } catch {
         errors.push(`${file.name}: ${t.serverDown}`);
@@ -1286,6 +1273,34 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     await sendFiles(e.dataTransfer?.files);
   }
 
+  async function postForm(path, fd) {
+    const opts = { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: fd };
+    let res = await fetch(apiUrl(path), opts);
+    const ct = res.headers.get("content-type") || "";
+    if (isSpaHtmlResponse(res) || res.status >= 500 || (!res.ok && !ct.includes("json"))) {
+      const again = directApiUrl(path);
+      if (again !== apiUrl(path)) res = await fetch(again, opts);
+    }
+    return res;
+  }
+
+  async function takeSavedMessage(res) {
+    let data = {};
+    try { data = await res.json(); } catch { data = {}; }
+    if (!res.ok || !data?.id) {
+      const err = new Error(data?.message || data?.error || t.errorGeneric);
+      err.code = data?.error || "";
+      throw err;
+    }
+    setMessages((m) => {
+      if (m.some((row) => Number(row.id) === Number(data.id))) return m;
+      const next = [...m, data];
+      writeMsgCache(active, next);
+      return next;
+    });
+    return data;
+  }
+
   async function uploadBlobAsFile(blob, filename, durationSec = null) {
     if (!active || !blob) return;
     const fd = new FormData();
@@ -1293,14 +1308,11 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     if (durationSec != null && Number(durationSec) > 0) {
       fd.append("duration_sec", String(Math.round(Number(durationSec))));
     }
-    const res = await fetch(apiUrl(`/api/conversations/${active}/files`), {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-      body: fd
-    });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setFlash(data.error || `${t.errorGeneric} (${res.status})`);
+    const res = await postForm(`/api/conversations/${active}/files`, fd);
+    try {
+      await takeSavedMessage(res);
+    } catch (err) {
+      setFlash(err.message || t.errorGeneric);
     }
   }
 
@@ -1355,7 +1367,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
         setRecordSecs(0);
         recordSecsRef.current = 0;
       };
-      rec.start(250);
+      rec.start();
       setRecording(true);
       setRecordSecs(0);
       clearInterval(recordTimerRef.current);
@@ -1391,6 +1403,9 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       mediaRecorderRef.current = null;
       return;
     }
+    try {
+      if (rec.state === "recording" && typeof rec.requestData === "function") rec.requestData();
+    } catch { /* */ }
     try { if (rec.state !== "inactive") rec.stop(); } catch { /* */ }
     mediaRecorderRef.current = null;
   }

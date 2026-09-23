@@ -66,6 +66,15 @@ export function apiUrl(path) {
   return `${getApiBase()}${p}`;
 }
 
+/** Same path on the Render host, for one retry when the Pages proxy drops a body. */
+export function directApiUrl(path) {
+  if (path == null || path === "") return path;
+  const raw = String(path);
+  if (/^https?:\/\//i.test(raw)) return raw;
+  const p = raw.startsWith("/") ? raw : `/${raw}`;
+  return `${DIRECT_API}${p}`;
+}
+
 /** Empty string means same-origin (Vite proxy or Pages worker). */
 export function getSocketUrl() {
   return getApiBase();
