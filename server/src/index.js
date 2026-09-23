@@ -279,18 +279,7 @@ function ensureSavedMessages(userId) {
   const uid = Number(userId);
   let cid = findSavedMessages(uid);
   if (cid) {
-    // Ensure pinned for owner
-    db.prepare(`
-      INSERT INTO conversation_prefs (user_id, conversation_id, pinned, muted)
-      VALUES (?, ?, 1, 0)
-      ON CONFLICT(user_id, conversation_id) DO UPDATE SET pinned = 1
-    `).run(uid, cid);
-    // Upgrade legacy self-dm to saved if needed
-    const row0 = db.prepare("SELECT type FROM conversations WHERE id = ?").get(cid);
-    if (row0 && row0.type !== "saved") {
-      try { db.prepare("UPDATE conversations SET type = 'saved', title = ? WHERE id = ?").run("Saved Messages", cid); }
-      catch { /* CHECK may block on unmigrated DB */ }
-    }
+    // Hot path: saved already exists — skip prefs/type writes (extra D1 RTTs).
     return cid;
   }
   let info;
