@@ -58,7 +58,7 @@
   "badRole": "Invalid role",
   "errorGeneric": "Something went wrong",
   "inactiveAccount": "This account is inactive and cannot sign in",
-  "serverDown": "API is not reachable. Check the API terminal (port 8787).",
+  "serverDown": "API is not reachable. Check your connection or try again later.",
   "incompleteResponse": "Incomplete server response",
   "loginError": "Sign-in error",
   "noUsers": "No users found",

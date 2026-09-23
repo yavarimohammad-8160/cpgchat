@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { displayName, initialOf, avatarColor } from "../names.js";
 import UserAvatar from "../UserAvatar.jsx";
+import { apiUrl } from "../apiBase.js";
 
 export default function NewChat({ t, token, user, onClose, onOpened, onProfile }) {
   const [tab, setTab] = useState("user");
@@ -18,7 +19,7 @@ export default function NewChat({ t, token, user, onClose, onOpened, onProfile }
   const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json; charset=utf-8" };
 
   useEffect(() => {
-    fetch("/api/users", { headers })
+    fetch(apiUrl("/api/users"), { headers })
       .then((r) => r.json())
       .then((rows) => {
         const list = Array.isArray(rows) ? rows : [];
@@ -76,7 +77,7 @@ export default function NewChat({ t, token, user, onClose, onOpened, onProfile }
     setBusy(true);
     setError("");
     try {
-      const res = await fetch("/api/conversations", {
+      const res = await fetch(apiUrl("/api/conversations"), {
         method: "POST",
         headers,
         body: JSON.stringify(body)
