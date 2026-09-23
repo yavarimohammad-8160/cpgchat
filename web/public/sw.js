@@ -1,5 +1,5 @@
-/* CPGChat service worker — app-shell cache; network-first for /api and socket */
-const CACHE = "cpgchat-shell-v7";
+/* CPGChat service worker — app-shell cache; network-first for /api and socket; Web Push */
+const CACHE = "cpgchat-shell-v8";
 const PRECACHE = ["/", "/index.html", "/manifest.webmanifest", "/favicon.ico", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/icon-256.png"];
 
 self.addEventListener("install", (event) => {
@@ -76,10 +76,42 @@ self.addEventListener("message", (event) => {
   );
 });
 
+self.addEventListener("push", (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    try {
+      const text = event.data ? event.data.text() : "";
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      data = {};
+    }
+  }
+  const title = data.title || "CPGChat";
+  const body = data.body || "";
+  const conversationId = data.conversationId ?? null;
+  const unread = Number(data.unread || 0);
+  event.waitUntil((async () => {
+    try {
+      if (self.registration.setAppBadge) {
+        await self.registration.setAppBadge(unread > 0 ? unread : 1);
+      }
+    } catch { /* */ }
+    await self.registration.showNotification(title, {
+      body,
+      tag: conversationId != null ? `cpgchat-${conversationId}` : "cpgchat",
+      renotify: true,
+      data: { conversationId, unread }
+    });
+  })());
+});
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const cid = event.notification.data?.conversationId;
   event.waitUntil((async () => {
+    try { await self.registration.clearAppBadge?.(); } catch { /* */ }
     const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     for (const client of windows) {
       try { client.postMessage({ type: "open-conversation", conversationId: cid }); } catch { /* */ }
