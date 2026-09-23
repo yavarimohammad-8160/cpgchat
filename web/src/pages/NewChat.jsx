@@ -2,10 +2,16 @@ import React, { useEffect, useMemo, useState } from "react";
 import { displayName, initialOf, avatarColor } from "../names.js";
 import UserAvatar from "../UserAvatar.jsx";
 import { apiUrl } from "../apiBase.js";
+import { getCachedUsers, prefetchUsers } from "../usersCache.js";
+
+function filterPeople(rows, meId) {
+  const list = Array.isArray(rows) ? rows : [];
+  return list.filter((u) => Number(u.id) !== Number(meId) && Number(u.active) !== 0);
+}
 
 export default function NewChat({ t, token, user, onClose, onOpened, onProfile }) {
   const [tab, setTab] = useState("user");
-  const [people, setPeople] = useState([]);
+  const [people, setPeople] = useState(() => filterPeople(getCachedUsers(), user.id));
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState(() => new Set());
   const [groupName, setGroupName] = useState("");
@@ -15,18 +21,24 @@ export default function NewChat({ t, token, user, onClose, onOpened, onProfile }
   const [projectKey, setProjectKey] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [openingId, setOpeningId] = useState(null);
 
   const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json; charset=utf-8" };
 
   useEffect(() => {
-    fetch(apiUrl("/api/users"), { headers })
-      .then((r) => r.json())
+    let cancelled = false;
+    const cached = getCachedUsers();
+    if (cached) setPeople(filterPeople(cached, user.id));
+    prefetchUsers(token)
       .then((rows) => {
-        const list = Array.isArray(rows) ? rows : [];
-        setPeople(list.filter((u) => Number(u.id) !== Number(user.id) && Number(u.active) !== 0));
+        if (cancelled) return;
+        setPeople(filterPeople(rows, user.id));
       })
-      .catch(() => setError(t.serverDown));
-  }, [token, user.id]);
+      .catch(() => {
+        if (!cancelled && !getCachedUsers()) setError(t.serverDown);
+      });
+    return () => { cancelled = true; };
+  }, [token, user.id, t.serverDown]);
 
   const units = useMemo(() => {
     const set = new Set();
@@ -73,9 +85,10 @@ export default function NewChat({ t, token, user, onClose, onOpened, onProfile }
     return table[code] || `${t.errorGeneric}${status ? ` (${status})` : ""}`;
   }
 
-  async function create(body) {
+  async function create(body, { openingUserId } = {}) {
     if (busy) return;
     setBusy(true);
+    if (openingUserId != null) setOpeningId(Number(openingUserId));
     setError("");
     try {
       const res = await fetch(apiUrl("/api/conversations"), {
@@ -86,11 +99,14 @@ export default function NewChat({ t, token, user, onClose, onOpened, onProfile }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError(mapError(data.error, res.status));
+        setOpeningId(null);
         return;
       }
+      // Open immediately — parent sets active before awaiting list refresh
       onOpened(Number(data.id), data.conversation);
     } catch (err) {
       setError(`${t.serverDown} ${err.message || ""}`.trim());
+      setOpeningId(null);
     } finally {
       setBusy(false);
     }
@@ -237,10 +253,13 @@ export default function NewChat({ t, token, user, onClose, onOpened, onProfile }
                   key={u.id}
                   className={`picker-row ${selected && multi ? "picked" : ""}`}
                   onClick={() => {
-                    if (tab === "user") create({ type: "dm", memberIds: [Number(u.id)] });
-                    else toggle(Number(u.id));
+                    if (tab === "user") {
+                      if (busy) return;
+                      create({ type: "dm", memberIds: [Number(u.id)] }, { openingUserId: Number(u.id) });
+                    } else toggle(Number(u.id));
                   }}
                   disabled={busy && tab === "user"}
+                  aria-busy={openingId === Number(u.id) ? "true" : undefined}
                 >
                   <span
                     className="profile-hit"
@@ -264,7 +283,11 @@ export default function NewChat({ t, token, user, onClose, onOpened, onProfile }
                         onProfile?.(u.id, e, u);
                       }}
                     >{label}</strong>
-                    <small>{u.unit ? `${u.unit} · ${u.email}` : u.email}</small>
+                    <small>
+                      {openingId === Number(u.id)
+                        ? (t.openingChat || t.connectingServer || "…")
+                        : (u.unit ? `${u.unit} · ${u.email}` : u.email)}
+                    </small>
                   </span>
                   {multi ? <span className={`check ${selected ? "on" : ""}`} /> : null}
                 </button>

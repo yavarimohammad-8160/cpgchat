@@ -12,6 +12,7 @@ import UserAvatar from "../UserAvatar.jsx";
 import ProfileModal from "./ProfileModal.jsx";
 import { apiUrl } from "../apiBase.js";
 import { apiFetch, wakeApi } from "../apiFetch.js";
+import { prefetchUsers } from "../usersCache.js";
 import { subscribePush, unsubscribePush } from "../pushClient.js";
 
 function Icon({ d, size = 22, className = "nav-icon" }) {
@@ -673,6 +674,8 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
 
   useEffect(() => {
     wakeApi().catch(() => {});
+    // Prefetch colleagues so New Chat modal opens instantly
+    prefetchUsers(token).catch(() => {});
     setFlash(t.connectingServer || "در حال اتصال به سرور…");
     loadConvs()
       .then(() => setFlash(""))
@@ -1384,6 +1387,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       return;
     }
     setView("chats");
+    prefetchUsers(token).catch(() => {});
     setNewChat(true);
   }
 
@@ -1955,7 +1959,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
             onChange={(e) => setQuery(e.target.value)}
           />
         </div>
-        <button type="button" className="icon-btn" title={t.newChat} onClick={() => setNewChat(true)}>+</button>
+        <button type="button" className="icon-btn" title={t.newChat} onClick={() => { prefetchUsers(token).catch(() => {}); setNewChat(true); }}>+</button>
       </header>
       <div className="list-scroll">
         {filtered.length === 0 ? (
@@ -2040,7 +2044,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
           })
         )}
       </div>
-      <button type="button" className="fab" title={t.newChat} onClick={() => setNewChat(true)}>+</button>
+      <button type="button" className="fab" title={t.newChat} onClick={() => { prefetchUsers(token).catch(() => {}); setNewChat(true); }}>+</button>
       {drawer}
     </section>
   );
