@@ -319,6 +319,158 @@ function placeholders(n) {
 }
 
 /** Batch-shape many conversations with a few D1 roundtrips (not N×queries). */
+/** One D1 batch for a user's full conversation list (no per-row roundtrips). */
+function listConversationsFast(meId) {
+  const me = Number(meId);
+  const myCids = `SELECT conversation_id FROM members WHERE user_id = ?`;
+
+  const listSql = `
+    SELECT c.id, c.type, c.title, c.created_at, c.kind, c.unit_key, c.project_key
+    FROM conversations c
+    JOIN members mem ON mem.conversation_id = c.id
+    WHERE mem.user_id = ?`;
+  const membersSql = `
+    SELECT m.conversation_id, m.user_id
+    FROM members m
+    WHERE m.conversation_id IN (${myCids})`;
+  const lastSql = `
+    SELECT m.conversation_id, m.body, m.created_at, m.file_id,
+           f.name AS file_name, f.mime AS file_mime, f.size AS file_size
+    FROM messages m
+    LEFT JOIN files f ON f.id = m.file_id
+    WHERE m.id IN (
+      SELECT MAX(id) FROM messages
+      WHERE conversation_id IN (${myCids}) AND IFNULL(deleted, 0) = 0
+      GROUP BY conversation_id
+    )`;
+  const prefsSql = `
+    SELECT conversation_id, pinned, muted FROM conversation_prefs
+    WHERE user_id = ? AND conversation_id IN (${myCids})`;
+  const unreadSql = `
+    SELECT m.conversation_id, COUNT(*) AS n
+    FROM messages m
+    LEFT JOIN conversation_reads cr
+      ON cr.conversation_id = m.conversation_id AND cr.user_id = ?
+    WHERE m.conversation_id IN (${myCids})
+      AND IFNULL(m.deleted, 0) = 0
+      AND m.sender_id != ?
+      AND m.id > IFNULL(cr.last_read_message_id, 0)
+    GROUP BY m.conversation_id`;
+  const peerReadSql = `
+    SELECT conversation_id, MAX(last_read_message_id) AS mid
+    FROM conversation_reads
+    WHERE conversation_id IN (${myCids}) AND user_id != ?
+    GROUP BY conversation_id`;
+
+  let rows, memberRows, lastRows, prefRows, unreadRows, peerReadRows;
+  if (typeof db.batch === "function") {
+    const [listRes, memRes, lastRes, prefRes, unreadRes, peerRes] = db.batch([
+      { sql: listSql, params: [me] },
+      { sql: membersSql, params: [me] },
+      { sql: lastSql, params: [me] },
+      { sql: prefsSql, params: [me, me] },
+      { sql: unreadSql, params: [me, me, me] },
+      { sql: peerReadSql, params: [me, me] }
+    ]);
+    rows = listRes.results;
+    memberRows = memRes.results;
+    lastRows = lastRes.results;
+    prefRows = prefRes.results;
+    unreadRows = unreadRes.results;
+    peerReadRows = peerRes.results;
+  } else {
+    rows = db.prepare(listSql).all(me);
+    if (!rows.length) return [];
+    return shapeConversations(rows, me);
+  }
+
+  if (!rows?.length) return [];
+
+  const membersByCid = new Map();
+  for (const r of memberRows) {
+    const cid = Number(r.conversation_id);
+    if (!membersByCid.has(cid)) membersByCid.set(cid, []);
+    membersByCid.get(cid).push(Number(r.user_id));
+  }
+  const lastByCid = new Map();
+  for (const r of lastRows) lastByCid.set(Number(r.conversation_id), r);
+  const prefByCid = new Map();
+  for (const r of prefRows) prefByCid.set(Number(r.conversation_id), r);
+  const unreadByCid = new Map();
+  for (const r of unreadRows) unreadByCid.set(Number(r.conversation_id), Number(r.n || 0));
+  const peerReadByCid = new Map();
+  for (const r of peerReadRows) peerReadByCid.set(Number(r.conversation_id), Number(r.mid || 0));
+
+  const peerUserIds = new Set();
+  for (const row of rows) {
+    const cid = Number(row.id);
+    const mids = membersByCid.get(cid) || [];
+    const isSaved = row.type === "saved" || (row.type === "dm" && mids.length === 1 && mids[0] === me);
+    if (row.type === "dm" && !isSaved) {
+      const otherId = mids.find((uid) => uid !== me);
+      if (otherId) peerUserIds.add(otherId);
+    }
+  }
+  const usersById = new Map();
+  if (peerUserIds.size) {
+    const uids = [...peerUserIds];
+    const uRows = db.prepare(
+      `SELECT id, name, email, unit, last_seen, avatar_path FROM users WHERE id IN (${placeholders(uids.length)})`
+    ).all(...uids);
+    for (const u of uRows) usersById.set(Number(u.id), u);
+  }
+
+  return rows.map((row) => {
+    const id = Number(row.id);
+    const mids = membersByCid.get(id) || [];
+    const last = lastByCid.get(id);
+    const isSaved = row.type === "saved" || (row.type === "dm" && mids.length === 1 && mids[0] === me);
+    let peer = null;
+    if (row.type === "dm" && !isSaved) {
+      const otherId = mids.find((uid) => uid !== me);
+      const u = otherId ? usersById.get(otherId) : null;
+      if (u) {
+        peer = {
+          id: Number(u.id),
+          name: safeName(u),
+          email: u.email,
+          unit: u.unit ?? null,
+          last_seen: u.last_seen || null,
+          avatar_url: avatarUrl(u)
+        };
+      }
+    }
+    const title = isSaved
+      ? (row.title || "Saved Messages")
+      : row.type === "group"
+        ? (safeName({ name: row.title }) || row.title || "")
+        : (peer?.name || null);
+    const pref = prefByCid.get(id);
+    return {
+      id,
+      type: isSaved ? "saved" : row.type,
+      title,
+      created_at: row.created_at,
+      last_body: last?.file_id
+        ? displayFileName(last.file_name, last.file_mime, last.file_size)
+        : (last?.body || null),
+      last_at: last?.created_at || row.created_at || null,
+      member_ids: mids,
+      member_count: mids.length,
+      peer,
+      is_saved: isSaved ? 1 : 0,
+      unread_count: unreadByCid.get(id) || 0,
+      peer_last_read_message_id: peerReadByCid.get(id) || 0,
+      pinned: isSaved ? 1 : (Number(pref?.pinned) ? 1 : 0),
+      muted: Number(pref?.muted) ? 1 : 0,
+      kind: row.kind || "general",
+      unit_key: row.unit_key || null,
+      project_key: row.project_key || null,
+      is_channel: (!isSaved && row.type === "group" && (row.kind === "unit" || row.kind === "project")) ? 1 : 0
+    };
+  });
+}
+
 function shapeConversations(rows, meId) {
   const me = Number(meId);
   if (!rows?.length) return [];
@@ -1551,13 +1703,7 @@ app.get("/api/conversations", authMiddleware, (req, res) => {
     } catch (err) {
       console.warn("ensureSavedMessages", err);
     }
-    const rows = db.prepare(`
-      SELECT c.id, c.type, c.title, c.created_at, c.kind, c.unit_key, c.project_key
-      FROM conversations c
-      JOIN members mem ON mem.conversation_id = c.id
-      WHERE mem.user_id = ?
-    `).all(req.user.id);
-    let shaped = shapeConversations(rows, req.user.id);
+    let shaped = listConversationsFast(req.user.id);
     // Only own Saved Messages (never another user's)
     shaped = shaped.filter((c) => {
       if (!c.is_saved && c.type !== "saved") return true;
