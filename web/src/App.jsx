@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { io } from "socket.io-client";
+import { apiUrl, socketUrl } from "./apiBase.js";
 import fa from "./i18n/fa.json";
 import en from "./i18n/en.json";
 import Login from "./pages/Login.jsx";
@@ -21,7 +22,7 @@ export default function App() {
 
   useEffect(() => {
     if (!token || user) return;
-    fetch("/api/me", { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } })
+    fetch(apiUrl("/api/me"), { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } })
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then(setUser)
       .catch(() => {
@@ -32,7 +33,9 @@ export default function App() {
 
   const socket = useMemo(() => {
     if (!token) return null;
-    return io({ path: "/socket.io", auth: { token } });
+    return socketUrl
+      ? io(socketUrl, { path: "/socket.io", auth: { token }, withCredentials: true })
+      : io({ path: "/socket.io", auth: { token }, withCredentials: true });
   }, [token]);
 
   if (!token || !user) {
@@ -69,7 +72,7 @@ export default function App() {
         const tok = token;
         try {
           if (tok) {
-            fetch("/api/auth/logout", {
+            fetch(apiUrl("/api/auth/logout"), {
               method: "POST",
               headers: { Authorization: `Bearer ${tok}`, "Content-Type": "application/json" }
             }).catch(() => {});
