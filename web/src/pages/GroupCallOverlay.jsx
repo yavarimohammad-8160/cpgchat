@@ -3,6 +3,24 @@ import { avatarColor, initialOf, displayName } from "../names.js";
 
 const MAX_PEERS = 8;
 
+function waitIceGather(pc, ms = 1600) {
+  if (!pc || pc.iceGatheringState === "complete") return Promise.resolve();
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      pc.removeEventListener("icegatheringstatechange", onChange);
+      resolve();
+    };
+    const onChange = () => {
+      if (pc.iceGatheringState === "complete") finish();
+    };
+    pc.addEventListener("icegatheringstatechange", onChange);
+    setTimeout(finish, ms);
+  });
+}
+
 function formatElapsed(sec) {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
@@ -179,7 +197,7 @@ export default function GroupCallOverlay({
 
   function createPc(peerId) {
     if (pcsRef.current.has(peerId)) return pcsRef.current.get(peerId);
-    const pc = new RTCPeerConnection({ iceServers: ice });
+    const pc = new RTCPeerConnection({ iceServers: ice, iceCandidatePoolSize: 4 });
     pcsRef.current.set(peerId, pc);
 
     pc.onicecandidate = (ev) => {
@@ -245,6 +263,7 @@ export default function GroupCallOverlay({
       makingOfferRef.current.set(peerId, true);
       const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
       await pc.setLocalDescription(offer);
+      await waitIceGather(pc);
       socket.emit("gcall:signal", {
         conversationId: convId,
         to: peerId,
@@ -293,6 +312,7 @@ export default function GroupCallOverlay({
       pendingIceRef.current.set(from, []);
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
+      await waitIceGather(pc);
       socket.emit("gcall:signal", {
         conversationId: convId,
         to: from,

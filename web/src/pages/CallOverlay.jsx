@@ -1,6 +1,23 @@
 import React, { useEffect, useRef, useState } from "react";
 import { avatarColor, initialOf, displayName } from "../names.js";
 
+function waitIceGather(pc, ms = 1600) {
+  if (!pc || pc.iceGatheringState === "complete") return Promise.resolve();
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      pc.removeEventListener("icegatheringstatechange", onChange);
+      resolve();
+    };
+    const onChange = () => {
+      if (pc.iceGatheringState === "complete") finish();
+    };
+    pc.addEventListener("icegatheringstatechange", onChange);
+    setTimeout(finish, ms);
+  });
+}
 function formatElapsed(sec) {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
@@ -169,7 +186,7 @@ export default function CallOverlay({ t, socket, call, iceServers, onEnd, onSend
 
   function ensurePc() {
     if (pcRef.current) return pcRef.current;
-    const pc = new RTCPeerConnection({ iceServers: ice });
+    const pc = new RTCPeerConnection({ iceServers: ice, iceCandidatePoolSize: 4 });
 
     pc.onicecandidate = (ev) => {
       if (ev.candidate) socket.emit("call:ice", { to: call.peerId, candidate: ev.candidate });
@@ -247,6 +264,7 @@ export default function CallOverlay({ t, socket, call, iceServers, onEnd, onSend
         offerToReceiveVideo: true
       });
       await pc.setLocalDescription(offer);
+      await waitIceGather(pc);
       socket.emit("call:offer", { to: call.peerId, video: !!call.video, sdp: pc.localDescription });
     } catch (err) {
       setError(mediaErrorMessage(err, t, !!call.video));
@@ -270,6 +288,7 @@ export default function CallOverlay({ t, socket, call, iceServers, onEnd, onSend
       pendingIce.current = [];
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
+      await waitIceGather(pc);
       socket.emit("call:answer", { to: call.peerId, sdp: pc.localDescription });
       attachRemote();
     } catch (err) {

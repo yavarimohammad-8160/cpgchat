@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { apiUrl } from "./apiBase.js";
+import { saveBlob } from "./saveFile.js";
 
 const LABELS = {
   pdf: "PDF",
@@ -240,12 +241,7 @@ export default function FileCard({ message: m, token, t, onPlayed }) {
     });
     if (!res.ok) return;
     const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = name;
-    a.click();
-    URL.revokeObjectURL(url);
+    await saveBlob(blob, name, m.file_mime || blob.type);
   }
 
   if (kind === "audio" && looksVoice) {

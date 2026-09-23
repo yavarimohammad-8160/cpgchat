@@ -20,7 +20,8 @@ import {
 
 const PORT = Number(process.env.PORT || 8787);
 const WEB_ORIGIN = process.env.WEB_ORIGIN || process.env.CORS_ORIGIN || "http://localhost:5173";
-const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(paths.rootDir, "uploads");
+const UPLOAD_DIR = process.env.UPLOAD_DIR
+  || (fs.existsSync("/var/data") ? path.join("/var/data", "uploads") : path.join(paths.rootDir, "uploads"));
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 const AVATAR_DIR = path.join(UPLOAD_DIR, "avatars");
 fs.mkdirSync(AVATAR_DIR, { recursive: true });
@@ -795,16 +796,7 @@ function emitConversationRefresh(cid) {
   }
 }
 
-function getReplyTo(replyToId) {
-  if (!replyToId) return null;
-  const r = db.prepare(`
-    SELECT m.id, m.body, m.deleted, m.file_id, u.name AS sender_name,
-           f.name AS file_name, f.mime AS file_mime, f.size AS file_size
-    FROM messages m
-    JOIN users u ON u.id = m.sender_id
-    LEFT JOIN files f ON f.id = m.file_id
-    WHERE m.id = ?
-  `).get(Number(replyToId));
+function replyFromRow(r) {
   if (!r) return null;
   if (Number(r.deleted) === 1) {
     return {
@@ -827,6 +819,19 @@ function getReplyTo(replyToId) {
   };
 }
 
+function getReplyTo(replyToId) {
+  if (!replyToId) return null;
+  const r = db.prepare(`
+    SELECT m.id, m.body, m.deleted, m.file_id, u.name AS sender_name,
+           f.name AS file_name, f.mime AS file_mime, f.size AS file_size
+    FROM messages m
+    JOIN users u ON u.id = m.sender_id
+    LEFT JOIN files f ON f.id = m.file_id
+    WHERE m.id = ?
+  `).get(Number(replyToId));
+  return replyFromRow(r);
+}
+
 function getReactions(messageId, meId) {
   const rows = db.prepare(
     "SELECT emoji, user_id FROM message_reactions WHERE message_id = ?"
@@ -840,6 +845,57 @@ function getReactions(messageId, meId) {
     if (Number(r.user_id) === Number(meId)) item.me = true;
   }
   return [...map.values()];
+}
+
+function groupReactions(rows, meId) {
+  const byMsg = new Map();
+  for (const r of rows || []) {
+    const mid = Number(r.message_id);
+    if (!byMsg.has(mid)) byMsg.set(mid, new Map());
+    const map = byMsg.get(mid);
+    const emoji = String(r.emoji);
+    if (!map.has(emoji)) map.set(emoji, { emoji, count: 0, me: false });
+    const item = map.get(emoji);
+    item.count += 1;
+    if (Number(r.user_id) === Number(meId)) item.me = true;
+  }
+  const out = new Map();
+  for (const [mid, map] of byMsg) out.set(mid, [...map.values()]);
+  return out;
+}
+
+/** One D1 roundtrip for reactions (and replies) of a whole thread. */
+function presentMessageList(rows, meId, peerLast) {
+  if (!rows?.length) return [];
+  const ids = rows.map((r) => Number(r.id));
+  const replyIds = [...new Set(rows.map((r) => Number(r.reply_to_id)).filter((n) => n > 0))];
+  const reactionSql = `SELECT message_id, emoji, user_id FROM message_reactions WHERE message_id IN (${placeholders(ids.length)})`;
+  const replySql = replyIds.length
+    ? `SELECT m.id, m.body, m.deleted, m.file_id, u.name AS sender_name,
+              f.name AS file_name, f.mime AS file_mime, f.size AS file_size
+       FROM messages m
+       JOIN users u ON u.id = m.sender_id
+       LEFT JOIN files f ON f.id = m.file_id
+       WHERE m.id IN (${placeholders(replyIds.length)})`
+    : null;
+  let reactionRows = [];
+  let replyRows = [];
+  if (typeof db.batch === "function") {
+    const stmts = [{ sql: reactionSql, params: ids }];
+    if (replySql) stmts.push({ sql: replySql, params: replyIds });
+    const blocks = db.batch(stmts);
+    reactionRows = blocks[0]?.results || [];
+    replyRows = replySql ? (blocks[1]?.results || []) : [];
+  } else {
+    reactionRows = db.prepare(reactionSql).all(...ids);
+    if (replySql) replyRows = db.prepare(replySql).all(...replyIds);
+  }
+  const reactionsByMsg = groupReactions(reactionRows, meId);
+  const replyById = new Map(replyRows.map((r) => [Number(r.id), replyFromRow(r)]));
+  return rows.map((r) => presentMessage(r, meId, peerLast, {
+    reactions: reactionsByMsg.get(Number(r.id)) || [],
+    reply: r.reply_to_id ? (replyById.get(Number(r.reply_to_id)) || null) : null
+  }));
 }
 
 function parseMentionsJson(raw) {
@@ -905,23 +961,26 @@ function loadMessageRow(mid) {
 function emitMessageNew(cid, mid) {
   const row = loadMessageRow(mid);
   if (!row) return;
+  const members = new Set(memberIdsOf(cid));
   const convRow = db.prepare(
     "SELECT id, type, title, created_at, kind, unit_key, project_key FROM conversations WHERE id = ?"
   ).get(cid);
   if (io) {
     for (const socket of io.sockets.sockets.values()) {
       const uid = Number(socket.user?.id);
-      if (!uid || !isMember(cid, uid)) continue;
+      if (!uid || !members.has(uid)) continue;
       socket.emit("message:new", {
         conversationId: Number(cid),
         message: presentMessage(row, uid),
         unread_count: unreadCount(cid, uid),
-        conversation: convRow ? shapeConversation(convRow, uid) : null
+        conversation: null
       });
     }
   }
-  emitConversationRefresh(cid);
-  pushNotifyForMessage(cid, mid, row, convRow);
+  setImmediate(() => {
+    try { emitConversationRefresh(cid); } catch (err) { console.warn("conv refresh", err?.message || err); }
+    try { pushNotifyForMessage(cid, mid, row, convRow); } catch (err) { console.warn("push", err?.message || err); }
+  });
 }
 
 function emitReactionUpdate(cid, mid) {
@@ -1006,7 +1065,7 @@ function parseActive(value, fallback) {
   return 1;
 }
 
-function presentMessage(r, meId, peerLastRead = null) {
+function presentMessage(r, meId, peerLastRead = null, extras = null) {
   if (!r) return r;
   const mid = Number(r.id);
   const senderId = Number(r.sender_id);
@@ -1061,10 +1120,10 @@ function presentMessage(r, meId, peerLastRead = null) {
     file_size: fileId ? Number(r.file_size || 0) : null,
     file_mime: fileId ? (r.file_mime || null) : null,
     file_kind: fileId ? fileKind(r.file_mime, r.file_name || fileName) : null,
-    reply_to: getReplyTo(r.reply_to_id),
+    reply_to: extras && Object.prototype.hasOwnProperty.call(extras, "reply") ? extras.reply : getReplyTo(r.reply_to_id),
     forwarded: !!fwdId,
     forwarded_from_id: fwdId,
-    reactions: getReactions(mid, meId),
+    reactions: extras && Object.prototype.hasOwnProperty.call(extras, "reactions") ? extras.reactions : getReactions(mid, meId),
     read: mine ? read : false,
     mentions: parseMentionsJson(r.mentions),
     link_preview: parseLinkPreviewJson(r.link_preview),
@@ -1878,7 +1937,7 @@ app.get("/api/conversations/:id/messages", authMiddleware, (req, res) => {
       LIMIT 500
     `).all(cid, `%${q.toLowerCase()}%`);
     const peerLast = peerLastReadMessageId(cid, req.user.id);
-    return res.json(rows.map((r) => presentMessage(r, req.user.id, peerLast)));
+    return res.json(presentMessageList(rows, req.user.id, peerLast));
   }
   rows = db.prepare(`
     SELECT m.id, m.conversation_id, m.body, m.created_at, m.sender_id, m.deleted, m.reply_to_id, m.forwarded_from_id,
@@ -1888,15 +1947,26 @@ app.get("/api/conversations/:id/messages", authMiddleware, (req, res) => {
     FROM messages m
     JOIN users u ON u.id = m.sender_id
     LEFT JOIN files f ON f.id = m.file_id
-    WHERE m.conversation_id = ?
+    WHERE m.id IN (
+      SELECT id FROM messages
+      WHERE conversation_id = ?
+      ORDER BY id DESC
+      LIMIT 200
+    )
     ORDER BY m.id ASC
-    LIMIT 200
   `).all(cid);
   const lastId = markConversationRead(cid, req.user.id);
-  emitConversationRead(cid, req.user.id, lastId);
-  emitConversationRefresh(cid);
   const peerLast = peerLastReadMessageId(cid, req.user.id);
-  res.json(rows.map((r) => presentMessage(r, req.user.id, peerLast)));
+  const payload = presentMessageList(rows, req.user.id, peerLast);
+  res.json(payload);
+  setImmediate(() => {
+    try {
+      emitConversationRead(cid, req.user.id, lastId);
+      emitConversationRefresh(cid);
+    } catch (err) {
+      console.warn("messages side effects", err?.message || err);
+    }
+  });
 });
 
 app.post("/api/conversations/:id/messages", authMiddleware, async (req, res) => {
@@ -1930,9 +2000,11 @@ app.post("/api/conversations/:id/messages", authMiddleware, async (req, res) => 
     ).run(cid, req.user.id, body, replyToId, mentionsJson, previewJson);
     const mid = Number(info.lastInsertRowid);
     markConversationRead(cid, req.user.id, mid);
-    emitMessageNew(cid, mid);
     const msg = loadMessageRow(mid);
     res.status(201).json(presentMessage(msg, req.user.id));
+    setImmediate(() => {
+      try { emitMessageNew(cid, mid); } catch (err) { console.error("emit message", err); }
+    });
   } catch (err) {
     console.error("create message", err);
     res.status(500).json({ error: "create_failed", message: String(err?.message || err) });
@@ -1973,9 +2045,11 @@ app.post("/api/conversations/:id/files", authMiddleware, (req, res) => {
     ).run(cid, req.user.id, null, fileId, durationSec);
     const mid = Number(msgInfo.lastInsertRowid);
     markConversationRead(cid, req.user.id, mid);
-    emitMessageNew(cid, mid);
     const msg = presentMessage(loadMessageRow(mid), req.user.id);
     res.status(201).json(msg);
+    setImmediate(() => {
+      try { emitMessageNew(cid, mid); } catch (err) { console.error("emit file message", err); }
+    });
   });
 });
 
@@ -2194,8 +2268,10 @@ app.get("/api/files", authMiddleware, (req, res) => {
 app.get("/api/files/:id", authMiddleware, (req, res) => {
   const file = db.prepare("SELECT * FROM files WHERE id = ?").get(Number(req.params.id));
   if (!file) return res.status(404).end();
+  const full = path.join(UPLOAD_DIR, file.path);
+  if (!file.path || !fs.existsSync(full)) return res.status(404).json({ error: "file_missing" });
   const downloadName = displayFileName(file.name, file.mime, file.size);
-  res.download(path.join(UPLOAD_DIR, file.path), downloadName);
+  res.download(full, downloadName);
 });
 
 app.get("/api/call-logs", authMiddleware, (req, res) => {
@@ -2257,11 +2333,16 @@ app.post("/api/call-logs", authMiddleware, (req, res) => {
 });
 
 app.get("/api/call/ice", authMiddleware, (_req, res) => {
-  const iceServers = [{ urls: "stun:stun.l.google.com:19302" }];
+  const iceServers = [
+    { urls: "stun:stun.l.google.com:19302" },
+    { urls: "stun:stun1.l.google.com:19302" },
+    { urls: "stun:stun.cloudflare.com:3478" }
+  ];
   const turnUrl = process.env.TURN_URL || "";
   if (turnUrl) {
+    const urls = String(turnUrl).split(",").map((s) => s.trim()).filter(Boolean);
     iceServers.push({
-      urls: turnUrl,
+      urls: urls.length > 1 ? urls : urls[0],
       username: process.env.TURN_USER || "",
       credential: process.env.TURN_PASS || ""
     });

@@ -1110,6 +1110,7 @@ p.error { color: #b42318; font-size: 13px; }
   .shell.show-thread .list { display: none; }
   .shell.show-thread .thread { display: flex; width: 100%; }
   .bubble { max-width: 88%; }
+  .msg.pending { opacity: 0.72; }
   .thread-stage { padding: 8px; }
   .sidebar-resizer { display: none; }
   input, textarea, select, .composer-input, .search {

@@ -119,6 +119,10 @@ function d1HttpPost({ accountId, apiToken, databaseId, bodyObj }) {
       "curl",
       [
         "-sS",
+        "--connect-timeout",
+        "8",
+        "--max-time",
+        "20",
         "-X",
         "POST",
         url,

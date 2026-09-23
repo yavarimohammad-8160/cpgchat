@@ -14,6 +14,7 @@ import { apiUrl } from "../apiBase.js";
 import { apiFetch, wakeApi } from "../apiFetch.js";
 import { prefetchUsers } from "../usersCache.js";
 import { subscribePush, unsubscribePush } from "../pushClient.js";
+import { saveBlob } from "../saveFile.js";
 
 function Icon({ d, size = 22, className = "nav-icon" }) {
   return (
@@ -200,10 +201,47 @@ function formatCallDur(sec) {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+const MSG_CACHE_KEY = "cpgchat-msgs-v1";
+const ACTIVE_CONV_KEY = "cpgchat-active-conv";
+
+function readMsgCache(cid) {
+  try {
+    const all = JSON.parse(localStorage.getItem(MSG_CACHE_KEY) || "{}");
+    const rows = all[String(cid)];
+    return Array.isArray(rows) ? rows : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeMsgCache(cid, rows) {
+  if (!cid) return;
+  try {
+    const all = JSON.parse(localStorage.getItem(MSG_CACHE_KEY) || "{}");
+    all[String(cid)] = (Array.isArray(rows) ? rows : [])
+      .filter((m) => m && !m.pending && m.id != null && !String(m.id).startsWith("tmp-"))
+      .slice(-120);
+    const keys = Object.keys(all);
+    if (keys.length > 12) {
+      for (const k of keys.slice(0, keys.length - 12)) delete all[k];
+    }
+    localStorage.setItem(MSG_CACHE_KEY, JSON.stringify(all));
+  } catch { /* quota */ }
+}
+
+function savedActiveId() {
+  try {
+    const n = Number(sessionStorage.getItem(ACTIVE_CONV_KEY));
+    return n > 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function Shell({ t, locale, setLocale, user, token, socket, onLogout, onUserUpdate }) {
   const [view, setView] = useState("chats");
   const [convs, setConvs] = useState([]);
-  const [active, setActive] = useState(null);
+  const [active, setActive] = useState(() => savedActiveId());
   const [messages, setMessages] = useState([]);
   const [text, setText] = useState("");
   const [query, setQuery] = useState("");
@@ -706,17 +744,31 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     setThreadMatchIdx(0);
     if (!active) {
       setMessages([]);
-      return;
+      return undefined;
     }
+    try { sessionStorage.setItem(ACTIVE_CONV_KEY, String(active)); } catch { /* */ }
+    const cached = readMsgCache(active);
+    if (cached.length) setMessages(cached);
+    let cancelled = false;
     apiFetch(`/api/conversations/${active}/messages`, { headers })
-      .then((r) => r.json())
-      .then((rows) => {
-        const list = Array.isArray(rows) ? rows : [];
-        setMessages(list);
-        const lastId = list.length ? list[list.length - 1].id : null;
+      .then(async (r) => {
+        if (!r.ok) throw new Error(String(r.status));
+        const rows = await r.json();
+        if (!Array.isArray(rows)) throw new Error("bad messages");
+        if (cancelled) return;
+        setMessages((prev) => {
+          const pending = prev.filter((m) => m.pending);
+          const ids = new Set(rows.map((x) => Number(x.id)));
+          return [...rows, ...pending.filter((p) => !ids.has(Number(p.id)))];
+        });
+        writeMsgCache(active, rows);
+        const lastId = rows.length ? rows[rows.length - 1].id : null;
         markRead(active, lastId);
       })
-      .catch(() => setFlash(t.serverDown));
+      .catch(() => {
+        if (!cancelled && !cached.length) setFlash(t.serverDown);
+      });
+    return () => { cancelled = true; };
   }, [active, token]);
 
   useEffect(() => {
@@ -739,7 +791,9 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       if (viewing) {
         setMessages((m) => {
           if (m.some((row) => Number(row.id) === Number(message.id))) return m;
-          return [...m, message];
+          const next = [...m.filter((row) => !row.pending || Number(row.sender_id) !== Number(message.sender_id) || row.body !== message.body), message];
+          writeMsgCache(cid, next);
+          return next;
         });
         if (fromOther && focused) markRead(cid, message.id);
         else if (!fromOther) markReadLocal(cid);
@@ -1059,22 +1113,58 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     const body = text.trim();
     if (!body || !active) return;
     emitTypingStop(active);
+    const tempId = `tmp-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const reply = replyTo;
+    const optimistic = {
+      id: tempId,
+      pending: true,
+      body,
+      sender_id: user.id,
+      sender_name: user.name,
+      created_at: new Date().toISOString(),
+      deleted: 0,
+      reactions: [],
+      reply_to: reply?.id ? {
+        id: reply.id,
+        body: String(reply.body || "").slice(0, 140),
+        sender_name: reply.sender_name || "",
+        deleted: 0
+      } : null
+    };
+    setMessages((m) => [...m, optimistic]);
     setText("");
     setFlash("");
     setEmojiOpen(false);
     setAttachMenuOpen(false);
     setReactStripId(null);
     const payload = { body };
-    if (replyTo?.id) payload.reply_to_id = replyTo.id;
+    if (reply?.id) payload.reply_to_id = reply.id;
     setReplyTo(null);
-    const res = await fetch(apiUrl(`/api/conversations/${active}/messages`), {
-      method: "POST",
-      headers,
-      body: JSON.stringify(payload)
-    });
-    if (!res.ok) {
+    try {
+      const res = await apiFetch(`/api/conversations/${active}/messages`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+        timeoutMs: 25000,
+        retries: 1
+      });
       const data = await res.json().catch(() => ({}));
-      setFlash(data.error === "empty" ? t.errorGeneric : `${t.errorGeneric} (${res.status})`);
+      if (!res.ok || !data?.id) {
+        setMessages((m) => m.filter((row) => row.id !== tempId));
+        setText(body);
+        setFlash(`${t.errorGeneric}${res.status ? ` (${res.status})` : ""}`);
+        return;
+      }
+      setMessages((m) => {
+        const without = m.filter((row) => row.id !== tempId && Number(row.id) !== Number(data.id));
+        const next = [...without, data];
+        writeMsgCache(active, next);
+        return next;
+      });
+    } catch {
+      setMessages((m) => m.filter((row) => row.id !== tempId));
+      setText(body);
+      setFlash(t.serverDown);
     }
   }
 
@@ -1134,6 +1224,16 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
           if (code === "file_type_not_allowed") errors.push(`${file.name}: ${t.fileTypeInvalid}`);
           else if (code === "file_too_large") errors.push(`${file.name}: ${t.fileTooLarge}`);
           else errors.push(`${file.name}: ${data.message || t.errorGeneric}`);
+        } else {
+          const saved = await res.json().catch(() => null);
+          if (saved?.id) {
+            setMessages((m) => {
+              if (m.some((row) => Number(row.id) === Number(saved.id))) return m;
+              const next = [...m, saved];
+              writeMsgCache(active, next);
+              return next;
+            });
+          }
         }
       } catch {
         errors.push(`${file.name}: ${t.serverDown}`);
@@ -1368,14 +1468,12 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
 
   async function downloadSharedFile(f) {
     const res = await fetch(apiUrl(`/api/files/${f.id}`), { headers: { Authorization: `Bearer ${token}` } });
-    if (!res.ok) return;
+    if (!res.ok) {
+      setFlash(t.serverDown);
+      return;
+    }
     const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = f.name || "file";
-    a.click();
-    URL.revokeObjectURL(url);
+    await saveBlob(blob, f.name || "file", f.mime || blob.type);
   }
 
   function openDmWithPeer(peerId) {
@@ -1521,10 +1619,6 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
 
   function startCall(video) {
     if (!current || current.type !== "dm" || !current.peer?.id) return;
-    if (!onlineIds.has(Number(current.peer.id))) {
-      setFlash(t.peerUnavailable);
-      return;
-    }
     if (call || groupCall) return;
     setFlash("");
     setCall({
@@ -2565,7 +2659,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
                   const mine = Number(m.sender_id) === Number(user.id);
                   if (m.deleted) {
                     return (
-                      <div key={m.id} id={`msg-${m.id}`} className={`msg ${mine ? "mine" : ""}`}>
+                      <div key={m.id} id={`msg-${m.id}`} className={`msg ${mine ? "mine" : ""} ${m.pending ? "pending" : ""}`}>
                         <div className="bubble deleted">{t.messageDeleted}</div>
                       </div>
                     );
@@ -2581,7 +2675,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
                     <div
                       key={m.id}
                       id={`msg-${m.id}`}
-                      className={`msg ${mine ? "mine" : ""} ${hl ? "msg-highlight" : ""}`}
+                      className={`msg ${mine ? "mine" : ""} ${hl ? "msg-highlight" : ""} ${m.pending ? "pending" : ""}`}
                     >
                       <div className={`msg-row ${mine ? "mine" : ""}`}>
                         {!mine ? (
