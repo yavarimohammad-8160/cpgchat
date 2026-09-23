@@ -427,6 +427,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
 
   function upsertConv(conv) {
     if (!conv?.id) return;
+    conv = { ...conv, id: Number(conv.id) };
     setConvs((list) => {
       const rest = list.filter((c) => !sameConvId(c.id, conv.id));
       const prev = list.find((c) => sameConvId(c.id, conv.id));
@@ -445,8 +446,8 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     setConvs(list);
     setActive((prev) => {
       const want = preferId ?? prev;
-      if (want && list.some((c) => c.id === want)) return want;
-      return list[0]?.id ?? null;
+      if (want != null && want !== "" && list.some((c) => Number(c.id) === Number(want))) return Number(want);
+      return list[0]?.id != null ? Number(list[0].id) : null;
     });
     return list;
   }
@@ -1543,12 +1544,18 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   }
 
   async function openCreated(id, conversation) {
+    const cid = Number(id);
     setNewChat(false);
-    if (conversation) upsertConv(conversation);
-    await loadConvs(id);
-    setActive(id);
     setView("chats");
     setMobileList(false);
+    if (conversation) upsertConv(conversation);
+    setActive(cid);
+    try {
+      await loadConvs(cid);
+    } catch {
+      /* keep cid active even if conv list refetch fails */
+    }
+    setActive(cid);
   }
 
   function openContextMenu(e, m) {

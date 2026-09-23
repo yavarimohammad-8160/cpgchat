@@ -74,6 +74,7 @@ export default function NewChat({ t, token, user, onClose, onOpened, onProfile }
   }
 
   async function create(body) {
+    if (busy) return;
     setBusy(true);
     setError("");
     try {
@@ -87,7 +88,7 @@ export default function NewChat({ t, token, user, onClose, onOpened, onProfile }
         setError(mapError(data.error, res.status));
         return;
       }
-      onOpened(data.id, data.conversation);
+      onOpened(Number(data.id), data.conversation);
     } catch (err) {
       setError(`${t.serverDown} ${err.message || ""}`.trim());
     } finally {
