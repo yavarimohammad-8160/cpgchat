@@ -1,5 +1,5 @@
 /* CPGChat service worker — app-shell cache; network-first for /api and socket; Web Push */
-const CACHE = "cpgchat-shell-v8";
+const CACHE = "cpgchat-shell-v9";
 const PRECACHE = ["/", "/index.html", "/manifest.webmanifest", "/favicon.ico", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/icon-256.png"];
 
 self.addEventListener("install", (event) => {
@@ -26,9 +26,9 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never cache API or Socket.IO — network only
+  // Never cache API or Socket.IO — network only (do not cache failures)
   if (isApiOrSocket(url)) {
-    event.respondWith(fetch(req));
+    event.respondWith(fetch(req).catch(() => Response.error()));
     return;
   }
 
