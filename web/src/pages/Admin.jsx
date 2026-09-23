@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { displayName } from "../names.js";
 import ProfileModal from "./ProfileModal.jsx";
 import { apiUrl } from "../apiBase.js";
+import { apiFetch } from "../apiFetch.js";
 
 const emptyForm = {
   name: "",
@@ -374,11 +375,11 @@ export default function Admin({ t, token, me, onBack }) {
             <ul className="backup-list">
               {backups.map((b) => (
                 <li key={b.name}>
-                  <a href={`/api/admin/backups/${encodeURIComponent(b.name)}`} download={b.name}
+                  <a href={apiUrl(`/api/admin/backups/${encodeURIComponent(b.name)}`)} download={b.name}
                     onClick={async (e) => {
                       e.preventDefault();
                       try {
-                        const res = await fetch(apiUrl(`/api/admin/backups/${encodeURIComponent(b.name)}`), {
+                        const res = await apiFetch(`/api/admin/backups/${encodeURIComponent(b.name)}`, {
                           headers: { Authorization: `Bearer ${token}` }
                         });
                         if (!res.ok) throw new Error(String(res.status));

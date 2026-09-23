@@ -11,6 +11,7 @@ import { displayName, initialOf, isBrokenName, avatarColor } from "../names.js";
 import UserAvatar from "../UserAvatar.jsx";
 import ProfileModal from "./ProfileModal.jsx";
 import { apiUrl } from "../apiBase.js";
+import { apiFetch, wakeApi } from "../apiFetch.js";
 import { subscribePush, unsubscribePush } from "../pushClient.js";
 
 function Icon({ d, size = 22, className = "nav-icon" }) {
@@ -446,7 +447,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   }
 
   async function loadConvs(preferId) {
-    const res = await fetch(apiUrl("/api/conversations"), { headers });
+    const res = await apiFetch("/api/conversations", { headers });
     const rows = await res.json();
     const list = Array.isArray(rows) ? rows : [];
     setConvs(list);
@@ -671,8 +672,12 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   }, []);
 
   useEffect(() => {
-    loadConvs().catch(() => setFlash(t.serverDown));
-    fetch(apiUrl("/api/call/ice"), { headers })
+    wakeApi().catch(() => {});
+    setFlash(t.connectingServer || "در حال اتصال به سرور…");
+    loadConvs()
+      .then(() => setFlash(""))
+      .catch(() => setFlash(t.serverDown));
+    apiFetch("/api/call/ice", { headers })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data?.iceServers?.length) setIceServers(data.iceServers);
@@ -700,14 +705,15 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       setMessages([]);
       return;
     }
-    fetch(apiUrl(`/api/conversations/${active}/messages`), { headers })
+    apiFetch(`/api/conversations/${active}/messages`, { headers })
       .then((r) => r.json())
       .then((rows) => {
         const list = Array.isArray(rows) ? rows : [];
         setMessages(list);
         const lastId = list.length ? list[list.length - 1].id : null;
         markRead(active, lastId);
-      });
+      })
+      .catch(() => setFlash(t.serverDown));
   }, [active, token]);
 
   useEffect(() => {
