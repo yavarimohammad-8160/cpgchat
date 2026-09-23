@@ -1,0 +1,3 @@
+/api/*  https://chat-api.cpg-pars.ir/api/:splat  200
+/socket.io/*  https://chat-api.cpg-pars.ir/socket.io/:splat  200
+/*  /index.html  200
