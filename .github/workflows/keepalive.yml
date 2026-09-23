@@ -1,0 +1,42 @@
+# Keep Render free-tier CPGChat + CPGMeet APIs warm (cold start prevention).
+# Runs every 5 minutes via GitHub Actions (UTC).
+name: keepalive
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch: {}
+
+concurrency:
+  group: keepalive
+  cancel-in-progress: true
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping health endpoints
+        run: |
+          set -euo pipefail
+          for url in \
+            "https://chat-api.cpg-pars.ir/api/health" \
+            "https://meet-api.cpg-pars.ir/api/health"
+          do
+            echo "==> $url"
+            # Long timeout for cold start; retry a few times
+            ok=0
+            for i in 1 2 3; do
+              code=$(curl -sS -o /tmp/keepalive-body.txt -w "%{http_code}" \
+                --connect-timeout 30 --max-time 90 \
+                -H "Accept: application/json" \
+                -H "User-Agent: cpg-keepalive-gha/1" \
+                "$url" || echo "000")
+              echo "attempt=$i status=$code body=$(head -c 200 /tmp/keepalive-body.txt 2>/dev/null || true)"
+              if [ "$code" = "200" ]; then ok=1; break; fi
+              sleep $((i * 3))
+            done
+            if [ "$ok" != "1" ]; then
+              echo "WARN: $url did not return 200" >&2
+            fi
+          done
