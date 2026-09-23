@@ -2343,23 +2343,7 @@ function buildIceServers() {
       username: process.env.TURN_USER || "",
       credential: process.env.TURN_PASS || ""
     });
-    return iceServers;
   }
-  // Public Open Relay static-auth (TURN REST). TCP/443 so mobile networks
-  // that block UDP can still relay audio and video.
-  const secret = process.env.TURN_SECRET || "openrelayprojectsecret";
-  const host = process.env.TURN_HOST || "staticauth.openrelay.metered.ca";
-  const username = `${Math.floor(Date.now() / 1000) + 24 * 3600}:cpgchat`;
-  const credential = crypto.createHmac("sha1", secret).update(username).digest("base64");
-  iceServers.push({
-    urls: [
-      `turns:${host}:443?transport=tcp`,
-      `turn:${host}:443?transport=tcp`,
-      `turn:${host}:80?transport=tcp`
-    ],
-    username,
-    credential
-  });
   return iceServers;
 }
 
@@ -2377,7 +2361,10 @@ app.use((err, _req, res, _next) => {
 });
 
 const server = http.createServer(app);
-io = new Server(server, { cors: { origin: WEB_ORIGIN, credentials: true } });
+io = new Server(server, {
+  cors: { origin: WEB_ORIGIN, credentials: true },
+  maxHttpBufferSize: 2e6
+});
 
 io.use((socket, next) => {
   try {
@@ -2476,6 +2463,16 @@ io.on("connection", (socket) => {
     const to = Number(p?.to);
     if (!to) return;
     emitToUser(to, "call:ice", { from: uid, candidate: p.candidate });
+  });
+  socket.on("call:pcm", (p) => {
+    const to = Number(p?.to);
+    if (!to || typeof p.pcm !== "string" || p.pcm.length > 200000) return;
+    emitToUser(to, "call:pcm", { from: uid, pcm: p.pcm, rate: Number(p.rate) || 16000 });
+  });
+  socket.on("call:frame", (p) => {
+    const to = Number(p?.to);
+    if (!to || typeof p.jpeg !== "string" || p.jpeg.length > 500000) return;
+    emitToUser(to, "call:frame", { from: uid, jpeg: p.jpeg });
   });
   socket.on("call:hangup", (p) => {
     const to = Number(p?.to);

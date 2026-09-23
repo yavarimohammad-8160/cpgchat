@@ -78,8 +78,19 @@ export default function CallOverlay({ t, socket, call, iceServers, onEnd, onSend
   const connectedAt = useRef(0);
   const makingOffer = useRef(false);
   const iceRestarted = useRef(false);
+  const relayCtx = useRef(null);
+  const relayProc = useRef(null);
+  const relayGain = useRef(null);
+  const relayNext = useRef(0);
+  const relayTimer = useRef(null);
+  const webrtcOk = useRef(false);
+  const mutedRef = useRef(false);
+  const camOffRef = useRef(!call.video);
+  const [relayFrame, setRelayFrame] = useState("");
+  const statusRef = useRef(call.role === "callee" ? "ringing" : "calling");
 
   const [status, setStatus] = useState(call.role === "callee" ? "ringing" : "calling");
+  statusRef.current = status;
   const [muted, setMuted] = useState(false);
   const [camOff, setCamOff] = useState(!call.video);
   const [error, setError] = useState("");
@@ -147,6 +158,13 @@ export default function CallOverlay({ t, socket, call, iceServers, onEnd, onSend
 
   function cleanup() {
     ended.current = true;
+    if (relayTimer.current) clearInterval(relayTimer.current);
+    relayTimer.current = null;
+    try { relayProc.current?.disconnect(); } catch { /* */ }
+    try { relayGain.current?.disconnect(); } catch { /* */ }
+    relayProc.current = null;
+    try { relayCtx.current?.close(); } catch { /* */ }
+    relayCtx.current = null;
     try { screenStreamRef.current?.getTracks()?.forEach((tr) => tr.stop()); } catch { /* */ }
     screenStreamRef.current = null;
     try {
@@ -217,20 +235,17 @@ export default function CallOverlay({ t, socket, call, iceServers, onEnd, onSend
     pc.onconnectionstatechange = () => {
       const st = pc.connectionState;
       if (st === "connected") {
-        connectedAt.current = Date.now();
+        webrtcOk.current = true;
+        connectedAt.current = connectedAt.current || Date.now();
         setStatus("connected");
         attachRemote();
       }
-      if ((st === "failed" || st === "disconnected") && !ended.current) {
-        if (!iceRestarted.current) {
-          iceRestarted.current = true;
-          try { pc.restartIce(); } catch { /* */ }
-          setTimeout(() => {
-            if (!ended.current && pc.connectionState !== "connected") hangup("failed");
-          }, 8000);
-          return;
+      if (st === "failed" || st === "disconnected") {
+        webrtcOk.current = false;
+        if (!connectedAt.current) {
+          connectedAt.current = Date.now();
+          setStatus("connected");
         }
-        if (st === "failed") hangup("failed");
       }
     };
 
@@ -254,7 +269,90 @@ export default function CallOverlay({ t, socket, call, iceServers, onEnd, onSend
     }
 
     wireLocalPreview();
+    startRelay(stream);
     return stream;
+  }
+
+  function ensureRelayCtx() {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    if (!relayCtx.current) relayCtx.current = new AC();
+    relayCtx.current.resume?.().catch(() => {});
+    return relayCtx.current;
+  }
+
+  function startRelay(stream) {
+    if (relayProc.current || !stream) return;
+    const ctx = ensureRelayCtx();
+    if (!ctx) return;
+    const source = ctx.createMediaStreamSource(stream);
+    const proc = ctx.createScriptProcessor(2048, 1, 1);
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    source.connect(proc);
+    proc.connect(gain);
+    gain.connect(ctx.destination);
+    relayProc.current = proc;
+    relayGain.current = gain;
+    proc.onaudioprocess = (ev) => {
+      if (ended.current || mutedRef.current || webrtcOk.current) return;
+      const input = ev.inputBuffer.getChannelData(0);
+      const ratio = ctx.sampleRate / 16000;
+      const outLen = Math.max(1, Math.floor(input.length / ratio));
+      const pcm = new Int16Array(outLen);
+      for (let i = 0; i < outLen; i++) {
+        const s = input[Math.min(input.length - 1, Math.floor(i * ratio))] || 0;
+        const c = Math.max(-1, Math.min(1, s));
+        pcm[i] = c < 0 ? c * 0x8000 : c * 0x7fff;
+      }
+      const bytes = new Uint8Array(pcm.buffer);
+      let bin = "";
+      const step = 0x8000;
+      for (let i = 0; i < bytes.length; i += step) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+      }
+      socket.emit("call:pcm", { to: call.peerId, pcm: btoa(bin), rate: 16000 });
+    };
+    if (call.video) {
+      const canvas = document.createElement("canvas");
+      canvas.width = 320;
+      canvas.height = 240;
+      const c2d = canvas.getContext("2d");
+      relayTimer.current = setInterval(() => {
+        if (ended.current || camOffRef.current || webrtcOk.current) return;
+        const v = localVideoRef.current;
+        if (!v || !v.videoWidth) return;
+        c2d.drawImage(v, 0, 0, canvas.width, canvas.height);
+        const jpeg = canvas.toDataURL("image/jpeg", 0.45);
+        const comma = jpeg.indexOf(",");
+        if (comma > 0) socket.emit("call:frame", { to: call.peerId, jpeg: jpeg.slice(comma + 1) });
+      }, 500);
+    }
+  }
+
+  function playRelayPcm(b64, rate) {
+    if (statusRef.current === "ringing") return;
+    const ctx = ensureRelayCtx();
+    if (!ctx || !b64) return;
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const i16 = new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2));
+    const f32 = new Float32Array(i16.length);
+    for (let i = 0; i < i16.length; i++) f32[i] = i16[i] / 32768;
+    const buf = ctx.createBuffer(1, f32.length, rate || 16000);
+    buf.copyToChannel(f32, 0);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    const now = ctx.currentTime;
+    if (relayNext.current < now + 0.02) relayNext.current = now + 0.05;
+    src.start(relayNext.current);
+    relayNext.current += buf.duration;
+    if (!connectedAt.current) {
+      connectedAt.current = Date.now();
+      setStatus("connected");
+    }
   }
 
   async function startCaller() {
@@ -280,6 +378,7 @@ export default function CallOverlay({ t, socket, call, iceServers, onEnd, onSend
   async function accept() {
     try {
       setStatus("connecting");
+      statusRef.current = "connecting";
       setError("");
       await addLocalMedia(!!call.video);
       const pc = ensurePc();
@@ -479,9 +578,25 @@ export default function CallOverlay({ t, socket, call, iceServers, onEnd, onSend
 
     const onFs = () => setIsFullscreen(!!document.fullscreenElement);
 
+    const onFrame = (p) => {
+      if (Number(p.from) !== Number(call.peerId) || webrtcOk.current) return;
+      if (statusRef.current === "ringing" || !p.jpeg) return;
+      setRelayFrame(`data:image/jpeg;base64,${p.jpeg}`);
+      if (!connectedAt.current) {
+        connectedAt.current = Date.now();
+        setStatus("connected");
+      }
+    };
+    const onPcm = (p) => {
+      if (Number(p.from) !== Number(call.peerId) || webrtcOk.current) return;
+      playRelayPcm(p.pcm, p.rate);
+    };
+
     socket.on("call:answer", onAnswer);
     socket.on("call:offer", onRemoteOffer);
     socket.on("call:ice", onIce);
+    socket.on("call:pcm", onPcm);
+    socket.on("call:frame", onFrame);
     socket.on("call:hangup", onHangup);
     socket.on("call:unavailable", onUnavail);
     document.addEventListener("fullscreenchange", onFs);
@@ -490,6 +605,8 @@ export default function CallOverlay({ t, socket, call, iceServers, onEnd, onSend
       socket.off("call:answer", onAnswer);
       socket.off("call:offer", onRemoteOffer);
       socket.off("call:ice", onIce);
+      socket.off("call:pcm", onPcm);
+      socket.off("call:frame", onFrame);
       socket.off("call:hangup", onHangup);
       socket.off("call:unavailable", onUnavail);
       document.removeEventListener("fullscreenchange", onFs);
@@ -513,6 +630,7 @@ export default function CallOverlay({ t, socket, call, iceServers, onEnd, onSend
   function toggleMute() {
     const next = !muted;
     setMuted(next);
+    mutedRef.current = next;
     localStreamRef.current?.getAudioTracks()?.forEach((tr) => { tr.enabled = !next; });
   }
 
@@ -520,6 +638,7 @@ export default function CallOverlay({ t, socket, call, iceServers, onEnd, onSend
     if (!call.video || sharing) return;
     const next = !camOff;
     setCamOff(next);
+    camOffRef.current = next;
     localStreamRef.current?.getVideoTracks()?.forEach((tr) => { tr.enabled = !next; });
     if (cameraTrackRef.current) cameraTrackRef.current.enabled = !next;
   }
@@ -578,6 +697,9 @@ export default function CallOverlay({ t, socket, call, iceServers, onEnd, onSend
             ) : (
               <video ref={remoteVideoRef} className="call-remote" autoPlay playsInline muted />
             )}
+            {relayFrame && !remoteHasVideo ? (
+              <img className="call-remote" alt="" src={relayFrame} />
+            ) : null}
             {!sharing ? (
               <video ref={localVideoRef} className="call-local" autoPlay playsInline muted />
             ) : null}
