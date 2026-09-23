@@ -48,7 +48,7 @@ API: http://localhost:8787
 
 صفحهٔ `chat.cpg-pars.ir` از کلودفلر لود می‌شود و روی این اپراتورها باز است. API اگر مستقیم به Render (`216.24.57.0/24`، `chat-api.cpg-pars.ir`) برود، همان شبکه‌ها `Failed to fetch` می‌دهند؛ همراه اول معمولاً این رنج را نمی‌بندد.
 
-در پروداکشن مرورگر به `/api` و `/socket.io` روی **همان** `chat.cpg-pars.ir` می‌زند. فایل `web/public/_worker.js` (حالت پیشرفتهٔ Cloudflare Pages) این مسیرها را از لبهٔ کلودفلر به Render پروکسی می‌کند. دیپلوی Pages باید خروجی `web/dist` را بگیرد تا `_worker.js` کنار `index.html` باشد. اگر ورکر فعال نباشد، کلاینت یک‌بار به آدرس مستقیم Render برمی‌گردد (برای شبکه‌هایی که Render را می‌بینند).
+درخواست‌های کوچک JSON (ورود، پیام، لیست گفتگو) همچنان می‌توانند از `/api` روی `chat.cpg-pars.ir` و ورکر Pages رد شوند. **آپلود فایل، عکس، آواتار و وویس** و **Socket.IO** مستقیم به `https://chat-api.cpg-pars.ir` می‌روند (سوکت با `wss`). اگر بدنهٔ یک آپلود از پروکسی بریده شود، همان درخواست یک‌بار دیگر مستقیم به Render زده می‌شود.
 
 ## تست پنل ادمین
 
@@ -57,23 +57,40 @@ API: http://localhost:8787
 3. کاربر تست بساز، رمزش را عوض کن، غیرفعال و دوباره فعال کن.
 4. آخرین ادمین فعال را نمی‌شود غیرفعال کرد. کاربر غیرفعال وارد نمی‌شود.
 
+## فایل‌ها روی Render
+
+آپلود عکس، فایل، آواتار و وویس روی دیسک سرور ذخیره می‌شود. روی Render دیسک پیش‌فرض موقت است و با خواب یا ری‌استارت سرویس پاک می‌شود. برای پروداکشن یک **Disk پایدار** بسازید و این متغیر را روی سرویس `chat-api` بگذارید:
+
+```
+UPLOAD_DIR=/var/data/uploads
+```
+
+مسیر باید داخل دیسک mountشده باشد (معمولاً `/var/data`). بدون این، فایل بعد از خواب سرور دیگر باز نمی‌شود.
+
 ## تماس (WebRTC)
 
-پایلوت روی `localhost` و یک شبکهٔ محلی با STUN عمومی کار می‌کند:
+لیست ICE از `GET /api/call/ice` می‌آید: STUN گوگل، و اگر متغیرها ست شده باشند TURN. سوکت تماس مستقیم به `https://chat-api.cpg-pars.ir` با `wss` وصل می‌شود، نه از پروکسی Pages.
 
-`stun:stun.l.google.com:19302`
+اگر `TURN_URLS` خالی باشد، کلاینت هشدار می‌دهد که تماس پشت NAT ممکن است قطع شود. روی Render این‌ها را بگذارید:
 
-اگر دو طرف پشت فایروال سازمانی یا NAT سخت باشند، **coturn (TURN)** لازم است. سرور را می‌توانید با متغیر محیطی به API وصل کنید (اجباری نیست):
+```
+TURN_URLS=turn:YOUR_HOST:3478,turns:YOUR_HOST:443?transport=tcp
+TURN_USER=cpgchat
+TURN_PASS=change-me
+WEB_ORIGIN=https://chat.cpg-pars.ir
+```
+
+`TURN_URL` قدیمی هم پذیرفته می‌شود. `WEB_ORIGIN` می‌تواند چند مبدأ نباشد؛ `https://chat.cpg-pars.ir` همیشه با `credentials` مجاز است.
 
 ```powershell
-$env:TURN_URL = "turn:YOUR_HOST:3478"
+$env:TURN_URLS = "turn:YOUR_HOST:3478"
 $env:TURN_USER = "cpgchat"
 $env:TURN_PASS = "change-me"
 cd D:\Projects\cpgchat\server
 node src\index.js
 ```
 
-تماس فقط یک‌به‌یک است (گروه ندارد). میکروفون/دوربین روی `http://localhost` مجاز است.
+تماس یک‌به‌یک و گروهی هر دو از همین ICE استفاده می‌کنند. میکروفون/دوربین روی `http://localhost` مجاز است.
 
 ## Phase D — Group calls & PWA
 - **Group calls (mesh WebRTC):** From a group/channel header, use voice/video. Signaling events gcall:* on the API server. Max 8 peers.

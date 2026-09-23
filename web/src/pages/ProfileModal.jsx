@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { displayName, initialOf, avatarColor } from "../names.js";
 import ProtectedPhoto from "../ProtectedPhoto.jsx";
 import { cropSquareFile } from "../cropAvatar.js";
-import { apiUrl } from "../apiBase.js";
+import { apiUrl, uploadUrl } from "../apiBase.js";
 
 export default function ProfileModal({ t, token, me, userId, seed, onlineHint, onClose, onUpdated }) {
   const [profile, setProfile] = useState(seed || null);
@@ -60,21 +60,30 @@ export default function ProfileModal({ t, token, me, userId, seed, onlineHint, o
       const cropped = await cropSquareFile(file);
       const fd = new FormData();
       fd.append("avatar", cropped);
-      const res = await fetch(apiUrl("/api/me/avatar"), {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-        body: fd
-      });
+      let res;
+      try {
+        res = await fetch(uploadUrl("/api/me/avatar"), {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          body: fd
+        });
+      } catch (err) {
+        setError(`${t.serverDown} (${err?.message || "Failed to fetch"})`);
+        return;
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(data.message || t.avatarUploadFailed || t.errorGeneric);
+        const code = data.error || "";
+        if (res.status === 413 || code === "file_too_large") setError(`${t.fileTooLarge} (413)`);
+        else if (code === "avatar_type_not_allowed" || code === "file_type_not_allowed") setError(data.message || t.fileTypeInvalid);
+        else setError(data.message || data.error || `${t.errorGeneric} (${res.status})`);
         return;
       }
       setProfile((p) => ({ ...(p || {}), ...data }));
       setPhotoKey((k) => k + 1);
       onUpdated?.(data);
-    } catch {
-      setError(t.avatarUploadFailed || t.errorGeneric);
+    } catch (err) {
+      setError(`${t.avatarUploadFailed || t.errorGeneric}${err?.message ? ` (${err.message})` : ""}`);
     } finally {
       setBusy(false);
     }

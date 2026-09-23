@@ -166,6 +166,8 @@
   "maxUploadHint": "Up to 50 MB per file — photos, video, voice, PDF, Office, ZIP.",
   "fileTypeInvalid": "File type not allowed. Use PDF, Word, Excel, PowerPoint, images, audio, video, or ZIP.",
   "fileTooLarge": "File is too large (max 50 MB).",
+  "callNoTurn": "No TURN server is configured; calls behind NAT may drop.",
+  "callNetworkCut": "Network connection lost",
   "dropFilesHere": "Drop files here",
   "dropFilesHint": "Drop one or more files on the chat or the compose bar",
   "uploadingFiles": "Sending files…",

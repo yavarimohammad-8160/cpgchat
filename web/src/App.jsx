@@ -197,7 +197,12 @@ export default function App() {
     if (!token || !user || Number(user.must_change_password) === 1) return null;
     const base = getSocketUrl();
     return base
-      ? io(base, { path: "/socket.io", auth: { token }, withCredentials: true })
+      ? io(base, {
+          path: "/socket.io",
+          auth: { token },
+          withCredentials: true,
+          transports: ["websocket", "polling"]
+        })
       : io({ path: "/socket.io", auth: { token }, withCredentials: true });
   }, [token, user]);
 

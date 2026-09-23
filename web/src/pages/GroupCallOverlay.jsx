@@ -73,6 +73,7 @@ export default function GroupCallOverlay({
   socket,
   call,
   iceServers,
+  turnReady,
   selfId,
   selfName,
   onEnd
@@ -195,6 +196,23 @@ export default function GroupCallOverlay({
     return stream;
   }
 
+  function noteIce(peerId, pc) {
+    const iceSt = pc.iceConnectionState;
+    const connSt = pc.connectionState;
+    console.warn("[gcall]", peerId, "iceConnectionState=", iceSt, "connectionState=", connSt);
+    if (connSt === "connected" || iceSt === "connected" || iceSt === "completed") {
+      if (!connectedAt.current) connectedAt.current = Date.now();
+      setStatus("connected");
+      return;
+    }
+    if (iceSt === "failed" || connSt === "failed") {
+      console.warn("[gcall] network cut", peerId, { iceConnectionState: iceSt, connectionState: connSt });
+      setError(t.callNetworkCut || "ارتباط شبکه قطع شد");
+      closePc(peerId);
+      setPeers((list) => list.filter((p) => Number(p.id) !== Number(peerId)));
+    }
+  }
+
   function createPc(peerId) {
     if (pcsRef.current.has(peerId)) return pcsRef.current.get(peerId);
     const pc = new RTCPeerConnection({ iceServers: ice, iceCandidatePoolSize: 4 });
@@ -228,18 +246,8 @@ export default function GroupCallOverlay({
       ev.track?.addEventListener("ended", () => bumpRemote(peerId, remote));
     };
 
-    pc.onconnectionstatechange = () => {
-      const st = pc.connectionState;
-      if (st === "connected") {
-        if (!connectedAt.current) connectedAt.current = Date.now();
-        setStatus("connected");
-      }
-      if (st === "failed") {
-        // keep other peers; close this one
-        closePc(peerId);
-        setPeers((list) => list.filter((p) => Number(p.id) !== Number(peerId)));
-      }
-    };
+    pc.onconnectionstatechange = () => noteIce(peerId, pc);
+    pc.oniceconnectionstatechange = () => noteIce(peerId, pc);
 
     return pc;
   }
@@ -630,6 +638,7 @@ export default function GroupCallOverlay({
         <div className="call-info">
           <strong>{title}</strong>
           <div className="call-status">{statusLabel}</div>
+          {turnReady === false ? <p className="hint">{t.callNoTurn || "سرور TURN تنظیم نشده؛ تماس پشت NAT ممکن است قطع شود."}</p> : null}
           {error ? <p className="error">{error}</p> : null}
         </div>
 

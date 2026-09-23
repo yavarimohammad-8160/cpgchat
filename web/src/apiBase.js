@@ -66,7 +66,7 @@ export function apiUrl(path) {
   return `${getApiBase()}${p}`;
 }
 
-/** Same path on the Render host, for one retry when the Pages proxy drops a body. */
+/** Same path on the Render host. Used for uploads and when a proxied body comes back empty. */
 export function directApiUrl(path) {
   if (path == null || path === "") return path;
   const raw = String(path);
@@ -75,9 +75,16 @@ export function directApiUrl(path) {
   return `${DIRECT_API}${p}`;
 }
 
-/** Empty string means same-origin (Vite proxy or Pages worker). */
+/** File, photo, avatar and voice uploads. Local dev stays on the Vite proxy; production hits Render directly. */
+export function uploadUrl(path) {
+  if (isLocalDevHost(hostname)) return apiUrl(path);
+  return directApiUrl(path);
+}
+
+/** Socket.IO goes straight to the API host over wss, never through the Pages /api proxy. */
 export function getSocketUrl() {
-  return getApiBase();
+  if (isLocalDevHost(hostname)) return "";
+  return DIRECT_API;
 }
 
 export const socketUrl = activeBase;

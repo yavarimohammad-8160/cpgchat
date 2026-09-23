@@ -10,7 +10,7 @@ import { cropSquareFile } from "../cropAvatar.js";
 import { displayName, initialOf, isBrokenName, avatarColor } from "../names.js";
 import UserAvatar from "../UserAvatar.jsx";
 import ProfileModal from "./ProfileModal.jsx";
-import { apiUrl, directApiUrl, isSpaHtmlResponse } from "../apiBase.js";
+import { apiUrl, directApiUrl, uploadUrl, isSpaHtmlResponse } from "../apiBase.js";
 import { apiFetch, wakeApi } from "../apiFetch.js";
 import { prefetchUsers } from "../usersCache.js";
 import { subscribePush, unsubscribePush } from "../pushClient.js";
@@ -259,6 +259,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   const [gcallActive, setGcallActive] = useState({});
   const [pwaInstalled, setPwaInstalled] = useState(() => isStandalone());
   const [iceServers, setIceServers] = useState([{ urls: "stun:stun.l.google.com:19302" }]);
+  const [turnReady, setTurnReady] = useState(null);
   const [ctxMenu, setCtxMenu] = useState(null);
   const [replyTo, setReplyTo] = useState(null);
   const [forwardMsg, setForwardMsg] = useState(null);
@@ -722,6 +723,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data?.iceServers?.length) setIceServers(data.iceServers);
+        setTurnReady(data ? !!data.turn : false);
       })
       .catch(() => {});
   }, [token]);
@@ -1214,16 +1216,9 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       fd.append("file", file);
       try {
         const res = await postForm(`/api/conversations/${active}/files`, fd);
-        try {
-          await takeSavedMessage(res);
-        } catch (err) {
-          const code = err.code || "";
-          if (code === "file_type_not_allowed") errors.push(`${file.name}: ${t.fileTypeInvalid}`);
-          else if (code === "file_too_large") errors.push(`${file.name}: ${t.fileTooLarge}`);
-          else errors.push(`${file.name}: ${err.message || t.errorGeneric}`);
-        }
-      } catch {
-        errors.push(`${file.name}: ${t.serverDown}`);
+        await takeSavedMessage(res);
+      } catch (err) {
+        errors.push(`${file.name}: ${err?.message || t.serverDown}`);
       } finally {
         setUploadQueue((q) => {
           const i = q.indexOf(file.name);
@@ -1273,13 +1268,46 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     await sendFiles(e.dataTransfer?.files);
   }
 
+  function explainUpload(res, data, err) {
+    if (!res) return err?.message ? `${t.serverDown} (${err.message})` : t.serverDown;
+    const code = data?.error || err?.code || "";
+    if (res.status === 413 || code === "file_too_large" || code === "LIMIT_FILE_SIZE") return `${t.fileTooLarge} (413)`;
+    if (code === "file_type_not_allowed" || code === "avatar_type_not_allowed") return data?.message || t.fileTypeInvalid;
+    if (code === "network") return err?.message ? `${t.serverDown} (${err.message})` : t.serverDown;
+    const detail = data?.message || code;
+    return detail ? `${detail} (${res.status})` : `${t.errorGeneric} (${res.status})`;
+  }
+
   async function postForm(path, fd) {
     const opts = { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: fd };
-    let res = await fetch(apiUrl(path), opts);
+    const direct = directApiUrl(path);
+    const first = uploadUrl(path);
+    let res;
+    try {
+      res = await fetch(first, opts);
+    } catch (err) {
+      if (first !== direct) {
+        try {
+          return await fetch(direct, opts);
+        } catch (err2) {
+          const net = new Error(err2?.message || "Failed to fetch");
+          net.code = "network";
+          throw net;
+        }
+      }
+      const net = new Error(err?.message || "Failed to fetch");
+      net.code = "network";
+      throw net;
+    }
     const ct = res.headers.get("content-type") || "";
-    if (isSpaHtmlResponse(res) || res.status >= 500 || (!res.ok && !ct.includes("json"))) {
-      const again = directApiUrl(path);
-      if (again !== apiUrl(path)) res = await fetch(again, opts);
+    if (first !== direct && (isSpaHtmlResponse(res) || !ct.includes("json"))) {
+      try {
+        return await fetch(direct, opts);
+      } catch (err) {
+        const net = new Error(err?.message || "Failed to fetch");
+        net.code = "network";
+        throw net;
+      }
     }
     return res;
   }
@@ -1288,8 +1316,9 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     let data = {};
     try { data = await res.json(); } catch { data = {}; }
     if (!res.ok || !data?.id) {
-      const err = new Error(data?.message || data?.error || t.errorGeneric);
+      const err = new Error(explainUpload(res, data));
       err.code = data?.error || "";
+      err.status = res.status;
       throw err;
     }
     setMessages((m) => {
@@ -1312,23 +1341,32 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     try {
       await takeSavedMessage(res);
     } catch (err) {
-      setFlash(err.message || t.errorGeneric);
+      setFlash(err?.message || t.errorGeneric);
     }
   }
 
+  function isIos() {
+    const ua = navigator.userAgent || "";
+    return /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  }
+
   function pickRecorderMime() {
-    const candidates = [
-      "audio/webm;codecs=opus",
-      "audio/webm",
-      "audio/ogg;codecs=opus",
-      "audio/mp4",
-      "audio/mpeg"
-    ];
-    if (!window.MediaRecorder) return "";
+    const ios = isIos();
+    const candidates = ios
+      ? ["audio/mp4", "audio/aac", "audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/ogg"]
+      : ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/ogg", "audio/mp4", "audio/aac"];
+    if (!window.MediaRecorder) return ios ? "audio/mp4" : "";
     for (const c of candidates) {
       if (MediaRecorder.isTypeSupported?.(c)) return c;
     }
-    return "";
+    return ios ? "audio/mp4" : "";
+  }
+
+  function voiceExt(type) {
+    const tpe = String(type || "").toLowerCase();
+    if (tpe.includes("ogg")) return "ogg";
+    if (tpe.includes("mp4") || tpe.includes("aac") || tpe.includes("m4a")) return "m4a";
+    return "webm";
   }
 
   async function startVoiceRecording() {
@@ -1355,15 +1393,19 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
         recordChunksRef.current = [];
         stream.getTracks().forEach((tr) => tr.stop());
         recordStreamRef.current = null;
-        const type = rec.mimeType || mime || "audio/webm";
+        const type = rec.mimeType || mime || (isIos() ? "audio/mp4" : "audio/webm");
         const blob = new Blob(chunks, { type });
         if (blob.size < 200) {
           setFlash(t.voiceTooShort || t.errorGeneric);
           return;
         }
-        const ext = type.includes("ogg") ? "ogg" : type.includes("mp4") ? "m4a" : type.includes("mpeg") ? "mp3" : "webm";
+        const ext = voiceExt(type);
         const dur = recordSecsRef.current || 0;
-        await uploadBlobAsFile(blob, `voice-${Date.now()}.${ext}`, dur);
+        try {
+          await uploadBlobAsFile(blob, `voice-${Date.now()}.${ext}`, dur);
+        } catch (err) {
+          setFlash(err?.message || t.serverDown);
+        }
         setRecordSecs(0);
         recordSecsRef.current = 0;
       };
@@ -1840,14 +1882,10 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       fd.append("avatar", file);
     }
     try {
-      const res = await fetch(apiUrl("/api/me/avatar"), {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-        body: fd
-      });
+      const res = await postForm("/api/me/avatar", fd);
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const errText = data.message || data.error || t.errorGeneric;
+        const errText = explainUpload(res, data);
         setProfileErr(errText);
         setFlash(errText);
         e.target.value = "";
@@ -1856,9 +1894,10 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       onUserUpdate?.(data);
       setProfileMsg(t.avatarUpdated);
       setFlash("");
-    } catch {
-      setProfileErr(t.serverDown);
-      setFlash(t.serverDown);
+    } catch (err) {
+      const errText = explainUpload(null, {}, err);
+      setProfileErr(errText);
+      setFlash(errText);
     }
     e.target.value = "";
   }
@@ -1934,6 +1973,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       socket={socket}
       call={call}
       iceServers={iceServers}
+      turnReady={turnReady}
       onSendFile={() => {
         setView("chats");
         setAttachMenuOpen(true);
@@ -1950,6 +1990,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       socket={socket}
       call={groupCall}
       iceServers={iceServers}
+      turnReady={turnReady}
       selfId={user.id}
       selfName={user.name}
       onEnd={(info) => {

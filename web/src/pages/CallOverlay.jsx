@@ -62,7 +62,7 @@ async function safePlay(el) {
   }
 }
 
-export default function CallOverlay({ t, socket, call, iceServers, onEnd, onSendFile }) {
+export default function CallOverlay({ t, socket, call, iceServers, turnReady, onEnd, onSendFile }) {
   const pcRef = useRef(null);
   const localStreamRef = useRef(null);
   const screenStreamRef = useRef(null);
@@ -84,6 +84,7 @@ export default function CallOverlay({ t, socket, call, iceServers, onEnd, onSend
   const relayNext = useRef(0);
   const relayTimer = useRef(null);
   const webrtcOk = useRef(false);
+  const iceCutTimer = useRef(null);
   const mutedRef = useRef(false);
   const camOffRef = useRef(!call.video);
   const [relayFrame, setRelayFrame] = useState("");
@@ -159,6 +160,8 @@ export default function CallOverlay({ t, socket, call, iceServers, onEnd, onSend
   function cleanup() {
     ended.current = true;
     if (relayTimer.current) clearInterval(relayTimer.current);
+    if (iceCutTimer.current) clearTimeout(iceCutTimer.current);
+    iceCutTimer.current = null;
     relayTimer.current = null;
     try { relayProc.current?.disconnect(); } catch { /* */ }
     try { relayGain.current?.disconnect(); } catch { /* */ }
@@ -203,6 +206,35 @@ export default function CallOverlay({ t, socket, call, iceServers, onEnd, onSend
     finish(reason || "hangup");
   }
 
+  function noteIce(iceSt, connSt) {
+    console.warn("[call] iceConnectionState=", iceSt, "connectionState=", connSt);
+    if (iceSt === "connected" || iceSt === "completed" || connSt === "connected") {
+      webrtcOk.current = true;
+      if (!connectedAt.current) connectedAt.current = Date.now();
+      setStatus("connected");
+      attachRemote();
+      if (iceCutTimer.current) {
+        clearTimeout(iceCutTimer.current);
+        iceCutTimer.current = null;
+      }
+      return;
+    }
+    const bad = iceSt === "failed" || iceSt === "disconnected" || connSt === "failed" || connSt === "disconnected";
+    if (!bad || ended.current || iceCutTimer.current) return;
+    const wait = iceSt === "failed" || connSt === "failed" ? 600 : 4000;
+    iceCutTimer.current = setTimeout(() => {
+      iceCutTimer.current = null;
+      const pc = pcRef.current;
+      if (!pc || ended.current) return;
+      const iceNow = pc.iceConnectionState;
+      const connNow = pc.connectionState;
+      console.warn("[call] network cut", { iceConnectionState: iceNow, connectionState: connNow });
+      if (iceNow === "connected" || iceNow === "completed" || connNow === "connected") return;
+      setError(t.callNetworkCut || "ارتباط شبکه قطع شد");
+      setStatus("error");
+    }, wait);
+  }
+
   function ensurePc() {
     if (pcRef.current) return pcRef.current;
     const pc = new RTCPeerConnection({ iceServers: ice, iceCandidatePoolSize: 4 });
@@ -233,20 +265,10 @@ export default function CallOverlay({ t, socket, call, iceServers, onEnd, onSend
     };
 
     pc.onconnectionstatechange = () => {
-      const st = pc.connectionState;
-      if (st === "connected") {
-        webrtcOk.current = true;
-        connectedAt.current = connectedAt.current || Date.now();
-        setStatus("connected");
-        attachRemote();
-      }
-      if (st === "failed" || st === "disconnected") {
-        webrtcOk.current = false;
-        if (!connectedAt.current) {
-          connectedAt.current = Date.now();
-          setStatus("connected");
-        }
-      }
+      noteIce(pc.iceConnectionState, pc.connectionState);
+    };
+    pc.oniceconnectionstatechange = () => {
+      noteIce(pc.iceConnectionState, pc.connectionState);
     };
 
     pcRef.current = pc;
@@ -269,7 +291,6 @@ export default function CallOverlay({ t, socket, call, iceServers, onEnd, onSend
     }
 
     wireLocalPreview();
-    startRelay(stream);
     return stream;
   }
 
@@ -722,6 +743,7 @@ export default function CallOverlay({ t, socket, call, iceServers, onEnd, onSend
           </span>
           <strong>{peerName}</strong>
           <div className="call-status">{statusLabel}</div>
+          {turnReady === false ? <p className="hint">{t.callNoTurn || "سرور TURN تنظیم نشده؛ تماس پشت NAT ممکن است قطع شود."}</p> : null}
           {error ? <p className="error">{error}</p> : null}
         </div>
         <div className="call-actions">

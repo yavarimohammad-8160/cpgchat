@@ -20,6 +20,20 @@ import {
 
 const PORT = Number(process.env.PORT || 8787);
 const WEB_ORIGIN = process.env.WEB_ORIGIN || process.env.CORS_ORIGIN || "http://localhost:5173";
+const ALLOWED_ORIGINS = new Set(
+  [WEB_ORIGIN, "https://chat.cpg-pars.ir", "http://localhost:5173", "http://127.0.0.1:5173"]
+    .concat(String(process.env.CORS_ORIGINS || "").split(","))
+    .map((s) => s.trim())
+    .filter(Boolean)
+);
+
+function corsOrigin(origin, cb) {
+  if (!origin) return cb(null, true);
+  if (ALLOWED_ORIGINS.has(origin) || /\.pages\.dev$/i.test(origin)) return cb(null, true);
+  return cb(null, false);
+}
+
+const corsOptions = { origin: corsOrigin, credentials: true };
 const UPLOAD_DIR = process.env.UPLOAD_DIR
   || (fs.existsSync("/var/data") ? path.join("/var/data", "uploads") : path.join(paths.rootDir, "uploads"));
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
@@ -198,7 +212,7 @@ const upload = multer({
 });
 
 const app = express();
-app.use(cors({ origin: WEB_ORIGIN, credentials: true }));
+app.use(cors(corsOptions));
 // HTTP download of cert installer (colleagues use this BEFORE trusting HTTPS)
 app.use("/cert-setup", express.static(path.join(paths.rootDir, "web", "public", "cert-setup"), { index: "index.html" }));
 app.use(express.json({ limit: "2mb" }));
@@ -1436,7 +1450,7 @@ app.post("/api/me/avatar", authMiddleware, (req, res) => {
   avatarUpload.single("avatar")(req, res, (err) => {
     if (err) {
       if (err.code === "LIMIT_FILE_SIZE") {
-        return res.status(400).json({ error: "file_too_large", message: "Avatar exceeds 2 MB limit" });
+        return res.status(413).json({ error: "file_too_large", message: "Avatar exceeds 2 MB limit" });
       }
       if (err.message === "avatar_type_not_allowed" || err.code === "avatar_type_not_allowed") {
         return res.status(400).json({ error: "avatar_type_not_allowed", message: "Use PNG, JPG, or WebP" });
@@ -1623,7 +1637,7 @@ app.post("/api/admin/users/:id/avatar", authMiddleware, requireAdmin, (req, res)
   avatarUpload.single("avatar")(req, res, (err) => {
     if (err) {
       if (err.code === "LIMIT_FILE_SIZE") {
-        return res.status(400).json({ error: "file_too_large", message: "Avatar exceeds 2 MB limit" });
+        return res.status(413).json({ error: "file_too_large", message: "Avatar exceeds 2 MB limit" });
       }
       if (err.message === "avatar_type_not_allowed" || err.code === "avatar_type_not_allowed") {
         return res.status(400).json({ error: "avatar_type_not_allowed", message: "Use PNG, JPG, or WebP" });
@@ -2017,7 +2031,7 @@ app.post("/api/conversations/:id/files", authMiddleware, (req, res) => {
   upload.single("file")(req, res, (err) => {
     if (err) {
       if (err.code === "LIMIT_FILE_SIZE") {
-        return res.status(400).json({ error: "file_too_large", message: "File exceeds 50 MB limit" });
+        return res.status(413).json({ error: "file_too_large", message: "File exceeds 50 MB limit" });
       }
       if (err.message === "file_type_not_allowed" || err.code === "file_type_not_allowed") {
         return res.status(400).json({
@@ -2334,24 +2348,31 @@ app.post("/api/call-logs", authMiddleware, (req, res) => {
 
 function buildIceServers() {
   const iceServers = [
-    { urls: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }
+    { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] }
   ];
-  const turnUrl = String(process.env.TURN_URL || "").trim();
-  if (turnUrl) {
+  const turnRaw = String(process.env.TURN_URLS || process.env.TURN_URL || "").trim();
+  const urls = turnRaw.split(",").map((s) => s.trim()).filter(Boolean);
+  if (urls.length) {
     iceServers.push({
-      urls: turnUrl.split(",").map((s) => s.trim()).filter(Boolean),
+      urls,
       username: process.env.TURN_USER || "",
       credential: process.env.TURN_PASS || ""
     });
   }
-  return iceServers;
+  return { iceServers, turn: urls.length > 0 };
 }
 
 app.get("/api/call/ice", authMiddleware, (_req, res) => {
-  res.json({ iceServers: buildIceServers() });
+  res.json(buildIceServers());
 });
 
 app.use((err, _req, res, _next) => {
+  if (err?.code === "LIMIT_FILE_SIZE") {
+    return res.status(413).json({ error: "file_too_large", message: "file too large" });
+  }
+  if (err?.code === "file_type_not_allowed") {
+    return res.status(400).json({ error: "file_type_not_allowed", message: err.message, mime: err.mime || "" });
+  }
   const status = Number(err.status || err.statusCode || 500) || 500;
   if (status >= 500) console.error("unhandled", err);
   res.status(status).json({
@@ -2362,7 +2383,7 @@ app.use((err, _req, res, _next) => {
 
 const server = http.createServer(app);
 io = new Server(server, {
-  cors: { origin: WEB_ORIGIN, credentials: true },
+  cors: corsOptions,
   maxHttpBufferSize: 2e6
 });
 
