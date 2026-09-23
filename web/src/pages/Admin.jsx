@@ -461,11 +461,13 @@ export default function Admin({ t, token, me, onBack }) {
           <tbody>
             {loginLogs.map((row) => (
               <tr key={row.id}>
-                <td>{formatSeen(row.created_at)}</td>
-                <td>{row.email || (row.user_id ? `#${row.user_id}` : "—")}</td>
-                <td><span className={`badge ${row.event === "login_ok" ? "on" : row.event === "login_fail" ? "off" : ""}`}>{eventLabel(row.event)}</span></td>
-                <td>{row.ip || "—"}</td>
-                <td title={row.user_agent || ""}>{truncUa(row.user_agent)}</td>
+                <td data-label={t.time || "زمان"}>{formatSeen(row.created_at)}</td>
+                <td data-label={t.email}>{row.email || (row.user_id ? `#${row.user_id}` : "—")}</td>
+                <td data-label={t.event || "رویداد"}>
+                  <span className={`badge ${row.event === "login_ok" ? "on" : row.event === "login_fail" ? "off" : ""}`}>{eventLabel(row.event)}</span>
+                </td>
+                <td data-label="IP">{row.ip || "—"}</td>
+                <td data-label="UA" className="ua-cell" title={row.user_agent || ""}>{truncUa(row.user_agent)}</td>
               </tr>
             ))}
           </tbody>
@@ -490,17 +492,17 @@ export default function Admin({ t, token, me, onBack }) {
           <tbody>
             {users.map((u) => (
               <tr key={u.id}>
-                <td>{displayName(u, t, u.email)}</td>
-                <td>{u.email}</td>
-                <td>{u.unit || "—"}</td>
-                <td>{u.role === "admin" ? t.roleAdmin : t.roleUser}</td>
-                <td>
+                <td data-label={t.name}>{displayName(u, t, u.email)}</td>
+                <td data-label={t.email}>{u.email}</td>
+                <td data-label={t.unit}>{u.unit || "—"}</td>
+                <td data-label={t.role}>{u.role === "admin" ? t.roleAdmin : t.roleUser}</td>
+                <td data-label={t.status}>
                   <span className={`badge ${Number(u.active) ? "on" : "off"}`}>
                     {Number(u.active) ? t.active : t.inactive}
                   </span>
                 </td>
-                <td>{formatSeen(u.last_seen)}</td>
-                <td className="row-actions">
+                <td data-label={t.lastLogin}>{formatSeen(u.last_seen)}</td>
+                <td className="row-actions" data-label={t.actions}>
                   <button className="ghost" type="button" onClick={() => setProfileUserId(u.id)}>{t.profile}</button>
                   <button className="ghost" type="button" onClick={() => setEdit({
                     id: u.id, name: u.name, unit: u.unit || "", role: u.role

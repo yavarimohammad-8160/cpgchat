@@ -948,7 +948,7 @@ select {
 .admin-head h2 { margin: 0 0 4px; color: var(--navy); }
 .admin-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
   gap: 16px;
   margin: 16px 0;
 }
@@ -1114,6 +1114,81 @@ p.error { color: #b42318; font-size: 13px; }
   .sidebar-resizer { display: none; }
   input, textarea, select, .composer-input, .search {
     font-size: 16px;
+  }
+  .shell.admin-view .thread,
+  .shell.admin-view .thread-stage,
+  .shell.admin-view .admin {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+  .shell.admin-view .thread-stage {
+    padding: 0;
+  }
+  .admin {
+    padding: 12px 12px max(20px, env(safe-area-inset-bottom));
+  }
+  .admin-grid {
+    grid-template-columns: minmax(0, 1fr);
+    margin: 12px 0;
+  }
+  .admin-card {
+    padding: 14px 12px 16px;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .admin-card.table-wrap {
+    overflow: visible;
+  }
+  .admin-table thead {
+    display: none;
+  }
+  .admin-table,
+  .admin-table tbody,
+  .admin-table tr,
+  .admin-table td {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+  }
+  .admin-table {
+    min-width: 0;
+  }
+  .admin-table tr {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 8px 10px;
+    margin: 0 0 10px;
+    background: #f8fafb;
+  }
+  .admin-table td {
+    border: 0;
+    padding: 5px 0;
+    display: grid;
+    grid-template-columns: minmax(72px, 34%) minmax(0, 1fr);
+    gap: 8px;
+    align-items: start;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  .admin-table td::before {
+    content: attr(data-label);
+    color: var(--muted);
+    font-weight: 700;
+    font-size: 12px;
+  }
+  .admin-table td.row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .admin-table td.row-actions::before {
+    flex: 1 0 100%;
+  }
+  .admin-table .row-actions .ghost {
+    margin-top: 0;
+    max-width: 100%;
   }
 }
 
