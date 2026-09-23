@@ -109,12 +109,12 @@ function tmpName(prefix) {
 /**
  * POST one SQL statement to D1 HTTP API via curl (body in temp file — no shell escaping).
  */
-function d1HttpQuery({ accountId, apiToken, databaseId, sql, params }) {
+function d1HttpPost({ accountId, apiToken, databaseId, bodyObj }) {
   const url = `https://api.cloudflare.com/client/v4/accounts/${accountId}/d1/database/${databaseId}/query`;
   const bodyPath = tmpName("d1-body");
   const outPath = tmpName("d1-out");
   try {
-    fs.writeFileSync(bodyPath, JSON.stringify({ sql, params }), "utf8");
+    fs.writeFileSync(bodyPath, JSON.stringify(bodyObj), "utf8");
     const proc = spawnSync(
       "curl",
       [
@@ -162,11 +162,7 @@ function d1HttpQuery({ accountId, apiToken, databaseId, sql, params }) {
         JSON.stringify(parsed?.errors || parsed).slice(0, 400);
       throw new Error(`D1 query failed: ${msg}`);
     }
-    const block = Array.isArray(parsed.result) ? parsed.result[0] : parsed.result;
-    return {
-      results: Array.isArray(block?.results) ? block.results.map(coerceRow) : [],
-      meta: block?.meta || {}
-    };
+    return parsed;
   } finally {
     try {
       fs.unlinkSync(bodyPath);
@@ -179,6 +175,31 @@ function d1HttpQuery({ accountId, apiToken, databaseId, sql, params }) {
       /* ignore */
     }
   }
+}
+
+function d1HttpQuery({ accountId, apiToken, databaseId, sql, params }) {
+  const parsed = d1HttpPost({ accountId, apiToken, databaseId, bodyObj: { sql, params } });
+  const block = Array.isArray(parsed.result) ? parsed.result[0] : parsed.result;
+  return {
+    results: Array.isArray(block?.results) ? block.results.map(coerceRow) : [],
+    meta: block?.meta || {}
+  };
+}
+
+/** Run multiple SQL statements in one D1 HTTP roundtrip. */
+function d1HttpBatch({ accountId, apiToken, databaseId, statements }) {
+  const parsed = d1HttpPost({
+    accountId,
+    apiToken,
+    databaseId,
+    bodyObj: { batch: statements.map((s) => ({ sql: s.sql, params: s.params || [] })) }
+  });
+  const blocks = Array.isArray(parsed.result) ? parsed.result : [parsed.result];
+  return blocks.map((block) => ({
+    results: Array.isArray(block?.results) ? block.results.map(coerceRow) : [],
+    meta: block?.meta || {},
+    success: block?.success !== false
+  }));
 }
 
 export function createD1Db({
@@ -218,6 +239,20 @@ export function createD1Db({
     };
   }
 
+  /**
+   * Batch multiple prepares into one D1 HTTP call.
+   * @param {{ sql: string, params?: any[] }[]} statements
+   * @returns {{ results: object[], meta: object }[]}
+   */
+  function batch(statements) {
+    const prepared = (statements || []).map((s) => {
+      const normalized = normalizeArgs(s.params || []);
+      const { sql: posSql, params } = toPositional(s.sql, normalized);
+      return { sql: posSql, params };
+    });
+    return d1HttpBatch({ ...cfg, statements: prepared });
+  }
+
   function exec(sql) {
     for (const stmt of splitStatements(sql)) {
       d1HttpQuery({ ...cfg, sql: stmt, params: [] });
@@ -227,6 +262,7 @@ export function createD1Db({
   return {
     db: {
       prepare,
+      batch,
       exec,
       pragma() {}
     },

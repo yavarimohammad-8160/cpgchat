@@ -165,6 +165,12 @@ if (useD1) {
 
   db = {
     prepare,
+    batch(statements) {
+      return (statements || []).map((s) => {
+        const results = prepare(s.sql).all(...(s.params || []));
+        return { results, meta: {} };
+      });
+    },
     exec(sql) {
       raw.exec(sql);
       persist();

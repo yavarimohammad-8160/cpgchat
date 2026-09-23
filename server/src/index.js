@@ -259,23 +259,20 @@ function findSavedMessages(userId) {
     FROM conversations c
     JOIN members m ON m.conversation_id = c.id AND m.user_id = ?
     WHERE c.type = 'saved'
-  `).all(uid);
-  for (const row of byType) {
-    const n = db.prepare("SELECT COUNT(*) AS n FROM members WHERE conversation_id = ?").get(row.id);
-    if (Number(n?.n) === 1) return Number(row.id);
-  }
+      AND (SELECT COUNT(*) FROM members x WHERE x.conversation_id = c.id) = 1
+    LIMIT 1
+  `).get(uid);
+  if (byType) return Number(byType.id);
   // Legacy self-DM (single member)
-  const dms = db.prepare(`
+  const legacy = db.prepare(`
     SELECT c.id
     FROM conversations c
     JOIN members m ON m.conversation_id = c.id AND m.user_id = ?
     WHERE c.type = 'dm'
-  `).all(uid);
-  for (const row of dms) {
-    const n = db.prepare("SELECT COUNT(*) AS n FROM members WHERE conversation_id = ?").get(row.id);
-    if (Number(n?.n) === 1) return Number(row.id);
-  }
-  return null;
+      AND (SELECT COUNT(*) FROM members x WHERE x.conversation_id = c.id) = 1
+    LIMIT 1
+  `).get(uid);
+  return legacy ? Number(legacy.id) : null;
 }
 
 function ensureSavedMessages(userId) {
@@ -329,17 +326,8 @@ function shapeConversations(rows, meId) {
   const ids = rows.map((r) => Number(r.id));
   const inList = placeholders(ids.length);
 
-  const memberRows = db.prepare(
-    `SELECT conversation_id, user_id FROM members WHERE conversation_id IN (${inList})`
-  ).all(...ids);
-  const membersByCid = new Map();
-  for (const r of memberRows) {
-    const cid = Number(r.conversation_id);
-    if (!membersByCid.has(cid)) membersByCid.set(cid, []);
-    membersByCid.get(cid).push(Number(r.user_id));
-  }
-
-  const lastRows = db.prepare(`
+  const membersSql = `SELECT conversation_id, user_id FROM members WHERE conversation_id IN (${inList})`;
+  const lastSql = `
     SELECT m.conversation_id, m.body, m.created_at, m.file_id,
            f.name AS file_name, f.mime AS file_mime, f.size AS file_size
     FROM messages m
@@ -348,19 +336,10 @@ function shapeConversations(rows, meId) {
       SELECT MAX(id) FROM messages
       WHERE conversation_id IN (${inList}) AND IFNULL(deleted, 0) = 0
       GROUP BY conversation_id
-    )
-  `).all(...ids);
-  const lastByCid = new Map();
-  for (const r of lastRows) lastByCid.set(Number(r.conversation_id), r);
-
-  const prefRows = db.prepare(
-    `SELECT conversation_id, pinned, muted FROM conversation_prefs
-     WHERE user_id = ? AND conversation_id IN (${inList})`
-  ).all(me, ...ids);
-  const prefByCid = new Map();
-  for (const r of prefRows) prefByCid.set(Number(r.conversation_id), r);
-
-  const unreadRows = db.prepare(`
+    )`;
+  const prefsSql = `SELECT conversation_id, pinned, muted FROM conversation_prefs
+     WHERE user_id = ? AND conversation_id IN (${inList})`;
+  const unreadSql = `
     SELECT m.conversation_id, COUNT(*) AS n
     FROM messages m
     LEFT JOIN conversation_reads cr
@@ -369,17 +348,51 @@ function shapeConversations(rows, meId) {
       AND IFNULL(m.deleted, 0) = 0
       AND m.sender_id != ?
       AND m.id > IFNULL(cr.last_read_message_id, 0)
-    GROUP BY m.conversation_id
-  `).all(me, ...ids, me);
-  const unreadByCid = new Map();
-  for (const r of unreadRows) unreadByCid.set(Number(r.conversation_id), Number(r.n || 0));
-
-  const peerReadRows = db.prepare(`
+    GROUP BY m.conversation_id`;
+  const peerReadSql = `
     SELECT conversation_id, MAX(last_read_message_id) AS mid
     FROM conversation_reads
     WHERE conversation_id IN (${inList}) AND user_id != ?
-    GROUP BY conversation_id
-  `).all(...ids, me);
+    GROUP BY conversation_id`;
+
+  let memberRows, lastRows, prefRows, unreadRows, peerReadRows;
+  if (typeof db.batch === "function") {
+    const [mRes, lRes, pRes, uRes, rRes] = db.batch([
+      { sql: membersSql, params: ids },
+      { sql: lastSql, params: ids },
+      { sql: prefsSql, params: [me, ...ids] },
+      { sql: unreadSql, params: [me, ...ids, me] },
+      { sql: peerReadSql, params: [...ids, me] }
+    ]);
+    memberRows = mRes.results;
+    lastRows = lRes.results;
+    prefRows = pRes.results;
+    unreadRows = uRes.results;
+    peerReadRows = rRes.results;
+  } else {
+    memberRows = db.prepare(membersSql).all(...ids);
+    lastRows = db.prepare(lastSql).all(...ids);
+    prefRows = db.prepare(prefsSql).all(me, ...ids);
+    unreadRows = db.prepare(unreadSql).all(me, ...ids, me);
+    peerReadRows = db.prepare(peerReadSql).all(...ids, me);
+  }
+
+  const membersByCid = new Map();
+  for (const r of memberRows) {
+    const cid = Number(r.conversation_id);
+    if (!membersByCid.has(cid)) membersByCid.set(cid, []);
+    membersByCid.get(cid).push(Number(r.user_id));
+  }
+
+  const lastByCid = new Map();
+  for (const r of lastRows) lastByCid.set(Number(r.conversation_id), r);
+
+  const prefByCid = new Map();
+  for (const r of prefRows) prefByCid.set(Number(r.conversation_id), r);
+
+  const unreadByCid = new Map();
+  for (const r of unreadRows) unreadByCid.set(Number(r.conversation_id), Number(r.n || 0));
+
   const peerReadByCid = new Map();
   for (const r of peerReadRows) peerReadByCid.set(Number(r.conversation_id), Number(r.mid || 0));
 
