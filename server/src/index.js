@@ -1,1 +1,1 @@
-@/tmp/patched_index.js
+{{file:/tmp/patched_index.js}}
