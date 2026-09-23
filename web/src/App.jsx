@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { io } from "socket.io-client";
 import { apiUrl, socketUrl } from "./apiBase.js";
+import { apiFetch, wakeApi } from "./apiFetch.js";
 import fa from "./i18n/fa.json";
 import en from "./i18n/en.json";
 import Login from "./pages/Login.jsx";
@@ -27,7 +28,7 @@ function ForcePasswordModal({ t, token, user, onDone }) {
     }
     setBusy(true);
     try {
-      const res = await fetch(apiUrl("/api/auth/change-password"), {
+      const res = await apiFetch("/api/auth/change-password", {
         method: "POST",
         headers: {
           Authorization: `Bearer ${token}`,
@@ -101,18 +102,28 @@ export default function App() {
   }, [locale]);
 
   useEffect(() => {
+    wakeApi().catch(() => {});
+  }, []);
+
+  useEffect(() => {
     if (!token || user) return;
-    fetch(apiUrl("/api/me"), { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } })
-      .then((r) => (r.ok ? r.json() : Promise.reject()))
+    let cancelled = false;
+    apiFetch("/api/me", {
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" }
+    })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((u) => {
+        if (cancelled) return;
         setUser(u);
         try { localStorage.setItem("cpgchat-user", JSON.stringify(u)); } catch { /* */ }
       })
       .catch(() => {
+        if (cancelled) return;
         localStorage.removeItem("token");
         localStorage.removeItem("cpgchat-user");
         setToken("");
       });
+    return () => { cancelled = true; };
   }, [token, user]);
 
   const socket = useMemo(() => {
