@@ -10,6 +10,13 @@ import { db, paths, flushDb } from "./db.js";
 import "./seed.js";
 import { authMiddleware, requireAdmin, sign, checkPassword, hashPassword, verifyToken } from "./auth.js";
 import { fetchLinkPreview, extractUrls } from "./linkPreview.js";
+import {
+  isPushConfigured,
+  getVapidPublicKey,
+  saveSubscription,
+  deleteSubscription,
+  notifyUser
+} from "./push.js";
 
 const PORT = Number(process.env.PORT || 8787);
 const WEB_ORIGIN = process.env.WEB_ORIGIN || process.env.CORS_ORIGIN || "http://localhost:5173";
@@ -430,6 +437,64 @@ function peerLastReadMessageId(cid, meId) {
   return max;
 }
 
+
+function totalUnread(userId) {
+  const uid = Number(userId);
+  const rows = db.prepare("SELECT conversation_id FROM members WHERE user_id = ?").all(uid);
+  let n = 0;
+  for (const r of rows) n += unreadCount(Number(r.conversation_id), uid);
+  return n;
+}
+
+function isConversationMuted(cid, userId) {
+  const pref = db.prepare(
+    "SELECT muted FROM conversation_prefs WHERE user_id = ? AND conversation_id = ?"
+  ).get(Number(userId), Number(cid));
+  return Number(pref?.muted || 0) === 1;
+}
+
+function pushNotifyForMessage(cid, mid, row, convRow) {
+  if (!isPushConfigured()) return;
+  const senderId = Number(row.sender_id);
+  const mentionIds = new Set(parseMentionsJson(row.mentions));
+  const members = memberIdsOf(cid).filter((uid) => uid !== senderId);
+  if (!members.length) return;
+
+  const senderName = safeName({ name: row.sender_name }) || "CPGChat";
+  const isGroup = convRow?.type === "group";
+  const groupTitle = isGroup
+    ? (safeName({ name: convRow.title }) || convRow.title || "CPGChat")
+    : null;
+  const isFile = row.file_id != null;
+  const rawBody = row.body == null ? "" : String(row.body);
+  const previewText = isFile
+    ? (row.file_name ? String(row.file_name) : "A file")
+    : (rawBody || "…");
+
+  for (const uid of members) {
+    try {
+      if (online.has(uid)) continue;
+      if (isConversationMuted(cid, uid)) continue;
+      const prefs = getNotifPrefs(uid);
+      if (prefs.messages === "off") continue;
+      if (prefs.messages === "mentions_only" && !mentionIds.has(uid)) continue;
+
+      const title = isGroup ? groupTitle : senderName;
+      let body = prefs.preview ? previewText : "New message";
+      if (body.length > 140) body = `${body.slice(0, 140)}…`;
+      const unread = totalUnread(uid);
+      notifyUser(uid, {
+        title: title || "CPGChat",
+        body,
+        conversationId: Number(cid),
+        unread
+      }).catch((err) => console.warn("notifyUser", err?.message || err));
+    } catch (err) {
+      console.warn("pushNotifyForMessage", err?.message || err);
+    }
+  }
+}
+
 function emitConversationRead(cid, userId, lastReadMessageId) {
   if (!io) return;
   const payload = {
@@ -563,23 +628,25 @@ function loadMessageRow(mid) {
 }
 
 function emitMessageNew(cid, mid) {
-  if (!io) return;
   const row = loadMessageRow(mid);
   if (!row) return;
   const convRow = db.prepare(
     "SELECT id, type, title, created_at, kind, unit_key, project_key FROM conversations WHERE id = ?"
   ).get(cid);
-  for (const socket of io.sockets.sockets.values()) {
-    const uid = Number(socket.user?.id);
-    if (!uid || !isMember(cid, uid)) continue;
-    socket.emit("message:new", {
-      conversationId: Number(cid),
-      message: presentMessage(row, uid),
-      unread_count: unreadCount(cid, uid),
-      conversation: convRow ? shapeConversation(convRow, uid) : null
-    });
+  if (io) {
+    for (const socket of io.sockets.sockets.values()) {
+      const uid = Number(socket.user?.id);
+      if (!uid || !isMember(cid, uid)) continue;
+      socket.emit("message:new", {
+        conversationId: Number(cid),
+        message: presentMessage(row, uid),
+        unread_count: unreadCount(cid, uid),
+        conversation: convRow ? shapeConversation(convRow, uid) : null
+      });
+    }
   }
   emitConversationRefresh(cid);
+  pushNotifyForMessage(cid, mid, row, convRow);
 }
 
 function emitReactionUpdate(cid, mid) {
@@ -934,6 +1001,36 @@ app.get("/api/me", authMiddleware, (req, res) => {
   }
 });
 
+
+
+app.get("/api/push/vapid-public-key", (_req, res) => {
+  const publicKey = getVapidPublicKey();
+  if (!publicKey) return res.status(503).json({ error: "push_not_configured" });
+  res.json({ publicKey });
+});
+
+app.post("/api/me/push-subscription", authMiddleware, (req, res) => {
+  try {
+    if (!isPushConfigured()) return res.status(503).json({ error: "push_not_configured" });
+    const sub = req.body || {};
+    const meta = clientMeta(req);
+    saveSubscription(req.user.id, sub, meta.ua);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error("push-subscription save", err);
+    res.status(400).json({ error: "push_subscribe_failed", message: String(err?.message || err) });
+  }
+});
+
+app.delete("/api/me/push-subscription", authMiddleware, (req, res) => {
+  try {
+    const endpoint = req.body?.endpoint;
+    res.json(deleteSubscription(req.user.id, endpoint));
+  } catch (err) {
+    console.error("push-subscription delete", err);
+    res.status(500).json({ error: "push_unsubscribe_failed", message: String(err?.message || err) });
+  }
+});
 
 app.get("/api/me/notif-prefs", authMiddleware, (req, res) => {
   try {

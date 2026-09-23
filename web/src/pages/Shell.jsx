@@ -11,6 +11,7 @@ import { displayName, initialOf, isBrokenName, avatarColor } from "../names.js";
 import UserAvatar from "../UserAvatar.jsx";
 import ProfileModal from "./ProfileModal.jsx";
 import { apiUrl } from "../apiBase.js";
+import { subscribePush, unsubscribePush } from "../pushClient.js";
 
 function Icon({ d, size = 22, className = "nav-icon" }) {
   return (
@@ -352,12 +353,14 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
         if (perm === "granted") {
           setDesktopNotifs(true);
           try { localStorage.setItem("cpgchat-desktop-notifs", "1"); } catch { /* */ }
+          try { subscribePush(token); } catch { /* */ }
         }
       }).catch(() => {});
     } else if (Notification.permission === "granted" && desktopNotifsRef.current) {
       setDesktopNotifs(true);
+      try { subscribePush(token); } catch { /* */ }
     }
-  }, [user.id]);
+  }, [user.id, token]);
 
   useEffect(() => {
     const n = (convs || []).reduce((sum, c) => sum + Number(c.unread_count || 0), 0);
@@ -370,6 +373,9 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
 
   useEffect(() => {
     function onVis() {
+      if (document.visibilityState === "visible") {
+        try { navigator.clearAppBadge?.(); } catch { /* */ }
+      }
       if (!windowFocused() || !isViewingConv(activeRef.current)) return;
       const cid = Number(activeRef.current);
       if (!cid) return;
@@ -592,6 +598,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       if (perm === "granted") {
         setDesktopNotifs(true);
         try { localStorage.setItem("cpgchat-desktop-notifs", "1"); } catch { /* */ }
+        try { await subscribePush(token); } catch { /* */ }
       } else {
         setDesktopNotifs(false);
         try { localStorage.setItem("cpgchat-desktop-notifs", "0"); } catch { /* */ }
@@ -608,6 +615,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     }
     setDesktopNotifs(false);
     try { localStorage.setItem("cpgchat-desktop-notifs", "0"); } catch { /* */ }
+    try { unsubscribePush(token); } catch { /* */ }
   }
 
 
@@ -2262,6 +2270,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
                   <div className="settings-card">
                     <strong>{t.notifications || "Notifications"}</strong>
                     <p className="hint">{t.desktopNotifsHint || "Show a system notification when a new message arrives while you are in another chat or the window is in the background."}</p>
+                    <p className="hint">{t.pushClosedHint || "For alerts when the mobile app is closed: Add to Home Screen, then allow notifications (iOS 16.4+)."}</p>
                     <div className="settings-toggle-row">
                       <span>{t.desktopNotifs || "Desktop notifications"}</span>
                       <button
