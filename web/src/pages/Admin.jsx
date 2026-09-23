@@ -12,7 +12,7 @@ const emptyForm = {
   locale: "fa"
 };
 
-export default function Admin({ t, token, me }) {
+export default function Admin({ t, token, me, onBack }) {
   const [users, setUsers] = useState([]);
   const [form, setForm] = useState(emptyForm);
   const [edit, setEdit] = useState(null);
@@ -307,6 +307,11 @@ export default function Admin({ t, token, me }) {
           <h2>{t.adminTitle}</h2>
           <p className="hint" style={{ padding: 0 }}>{t.adminHint}</p>
         </div>
+        {onBack ? (
+          <button type="button" className="primary admin-back-chat" onClick={onBack}>
+            {t.backToChat || "بازگشت به چت"}
+          </button>
+        ) : null}
       </header>
 
       {error ? <p className="banner error">{error}</p> : null}

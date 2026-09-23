@@ -618,7 +618,8 @@ function publicUser(u) {
     active: Number(u.active) ? 1 : 0,
     last_seen: u.last_seen || null,
     avatar_path: u.avatar_path || null,
-    avatar_url: avatarUrl(u)
+    avatar_url: avatarUrl(u),
+    must_change_password: Number(u.must_change_password) ? 1 : 0
   };
 }
 
@@ -892,6 +893,36 @@ app.post("/api/auth/logout", authMiddleware, (req, res) => {
   res.json({ ok: true });
 });
 
+
+app.post("/api/auth/change-password", authMiddleware, (req, res) => {
+  try {
+    const currentPassword = String(req.body?.currentPassword || "");
+    const newPassword = String(req.body?.newPassword || "");
+    if (!newPassword) return res.status(400).json({ error: "missing_fields" });
+    if (newPassword.length < 8) return res.status(400).json({ error: "password_short" });
+    const user = db.prepare("SELECT * FROM users WHERE id = ?").get(req.user.id);
+    if (!user) return res.status(401).json({ error: "unauthorized" });
+    const forced = Number(user.must_change_password) === 1;
+    if (!forced) {
+      if (!currentPassword) return res.status(400).json({ error: "missing_fields" });
+      if (!checkPassword(currentPassword, user.password_hash)) {
+        return res.status(400).json({ error: "wrong_password" });
+      }
+    } else if (currentPassword && !checkPassword(currentPassword, user.password_hash)) {
+      return res.status(400).json({ error: "wrong_password" });
+    }
+    db.prepare("UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?").run(
+      hashPassword(newPassword),
+      req.user.id
+    );
+    const fresh = db.prepare("SELECT * FROM users WHERE id = ?").get(req.user.id);
+    res.json({ ok: true, user: publicUser(fresh) });
+  } catch (err) {
+    console.error("change-password", err);
+    res.status(500).json({ error: "password_failed", message: String(err?.message || err) });
+  }
+});
+
 app.get("/api/me", authMiddleware, (req, res) => {
   try {
     const user = db.prepare("SELECT * FROM users WHERE id = ?").get(req.user.id);
@@ -933,8 +964,9 @@ app.post("/api/me/password", authMiddleware, (req, res) => {
     if (!checkPassword(currentPassword, user.password_hash)) {
       return res.status(400).json({ error: "wrong_password" });
     }
-    db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hashPassword(newPassword), req.user.id);
-    res.json({ ok: true });
+    db.prepare("UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?").run(hashPassword(newPassword), req.user.id);
+    const fresh = db.prepare("SELECT * FROM users WHERE id = ?").get(req.user.id);
+    res.json({ ok: true, user: publicUser(fresh) });
   } catch (err) {
     console.error("me password", err);
     res.status(500).json({ error: "password_failed", message: String(err?.message || err) });
@@ -1076,8 +1108,8 @@ app.post("/api/admin/users", authMiddleware, requireAdmin, (req, res) => {
     if (!["user", "admin"].includes(role)) return res.status(400).json({ error: "bad_role" });
     if (!["fa", "en"].includes(locale)) return res.status(400).json({ error: "bad_locale" });
     const info = db.prepare(`
-      INSERT INTO users (name, email, password_hash, locale, unit, role, active, external_dn)
-      VALUES (?, ?, ?, ?, ?, ?, 1, NULL)
+      INSERT INTO users (name, email, password_hash, locale, unit, role, active, external_dn, must_change_password)
+      VALUES (?, ?, ?, ?, ?, ?, 1, NULL, 1)
     `).run(name, email, hashPassword(password), locale, unit, role);
     const created = db.prepare(
       "SELECT id, name, email, locale, unit, role, active, last_seen FROM users WHERE id = ?"
@@ -1144,7 +1176,7 @@ app.post("/api/admin/users/:id/password", authMiddleware, requireAdmin, (req, re
     if (password.length < 8) return res.status(400).json({ error: "password_short" });
     const current = db.prepare("SELECT id, deleted FROM users WHERE id = ?").get(id);
     if (!current || isDeleted(current)) return res.status(404).json({ error: "not_found" });
-    db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hashPassword(password), id);
+    db.prepare("UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?").run(hashPassword(password), id);
     res.json({ ok: true });
   } catch (err) {
     console.error("admin password", err);

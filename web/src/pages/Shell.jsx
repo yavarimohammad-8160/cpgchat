@@ -2120,7 +2120,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
           {listPane}
           <section className="thread">
             <div className="thread-stage" style={{ background: "var(--bg)", backgroundImage: "none" }}>
-              <Admin t={t} token={token} me={user} />
+              <Admin t={t} token={token} me={user} onBack={() => { setView("chats"); setMobileList(true); }} />
             </div>
           </section>
           {overlay}{profileModal}

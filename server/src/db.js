@@ -204,6 +204,16 @@ try {
 }
 
 try {
+  if (!tableColumns("users").includes("must_change_password")) {
+    db.exec("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0");
+  }
+} catch (err) {
+  const msg = String(err?.message || err);
+  if (!/duplicate column/i.test(msg)) console.warn("migrate users.must_change_password:", msg);
+}
+
+
+try {
   if (!tableColumns("messages").includes("deleted")) {
     db.exec("ALTER TABLE messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0");
   }

@@ -8,9 +8,89 @@ import Shell from "./pages/Shell.jsx";
 
 const dicts = { fa, en };
 
+function ForcePasswordModal({ t, token, user, onDone }) {
+  const [pw, setPw] = useState("");
+  const [pw2, setPw2] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e) {
+    e.preventDefault();
+    setErr("");
+    if (pw.length < 8) {
+      setErr(t.passwordShort || "رمز حداقل ۸ کاراکتر باشد");
+      return;
+    }
+    if (pw !== pw2) {
+      setErr(t.passwordMismatch || "رمز جدید و تکرار آن یکی نیستند");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch(apiUrl("/api/auth/change-password"), {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          Accept: "application/json"
+        },
+        body: JSON.stringify({ newPassword: pw })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const map = {
+          password_short: t.passwordShort,
+          wrong_password: t.wrongPassword,
+          missing_fields: t.missingFields
+        };
+        setErr(map[data.error] || t.errorGeneric || "خطا");
+        return;
+      }
+      onDone(data.user || { ...user, must_change_password: 0 });
+    } catch {
+      setErr(t.serverDown || "سرویس در دسترس نیست");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="force-pw-overlay" role="dialog" aria-modal="true">
+      <form className="card force-pw-card" onSubmit={submit}>
+        <h2 style={{ marginTop: 0 }}>{t.forcePasswordTitle || "لطفاً رمز عبور خود را عوض کنید"}</h2>
+        <p className="tag" style={{ textAlign: "start" }}>
+          {t.forcePasswordHint || "برای ادامه باید رمز موقت را با رمز جدید عوض کنید."}
+        </p>
+        <label>{t.newPassword || "رمز جدید"}</label>
+        <input
+          type="password"
+          autoComplete="new-password"
+          value={pw}
+          onChange={(e) => setPw(e.target.value)}
+          minLength={8}
+          required
+        />
+        <label>{t.confirmPassword || "تکرار رمز جدید"}</label>
+        <input
+          type="password"
+          autoComplete="new-password"
+          value={pw2}
+          onChange={(e) => setPw2(e.target.value)}
+          minLength={8}
+          required
+        />
+        {err ? <p className="error">{err}</p> : null}
+        <button className="primary" type="submit" disabled={busy}>
+          {busy ? "..." : (t.savePassword || "تغییر رمز")}
+        </button>
+      </form>
+    </div>
+  );
+}
+
 export default function App() {
   const [locale, setLocale] = useState(localStorage.getItem("locale") || "fa");
-  const [token, setToken] = useState(localStorage.getItem("token") || "");
+  const [token, setToken] = useState(() => localStorage.getItem("token") || "");
   const [user, setUser] = useState(null);
   const t = useMemo(() => dicts[locale] || fa, [locale]);
 
@@ -24,19 +104,23 @@ export default function App() {
     if (!token || user) return;
     fetch(apiUrl("/api/me"), { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } })
       .then((r) => (r.ok ? r.json() : Promise.reject()))
-      .then(setUser)
+      .then((u) => {
+        setUser(u);
+        try { localStorage.setItem("cpgchat-user", JSON.stringify(u)); } catch { /* */ }
+      })
       .catch(() => {
         localStorage.removeItem("token");
+        localStorage.removeItem("cpgchat-user");
         setToken("");
       });
   }, [token, user]);
 
   const socket = useMemo(() => {
-    if (!token) return null;
+    if (!token || (user && Number(user.must_change_password) === 1)) return null;
     return socketUrl
       ? io(socketUrl, { path: "/socket.io", auth: { token }, withCredentials: true })
       : io({ path: "/socket.io", auth: { token }, withCredentials: true });
-  }, [token]);
+  }, [token, user]);
 
   if (!token || !user) {
     return (
@@ -49,6 +133,20 @@ export default function App() {
           try { localStorage.setItem("cpgchat-user", JSON.stringify(u)); } catch { /* */ }
           setUser(u);
           setToken(tok);
+        }}
+      />
+    );
+  }
+
+  if (Number(user.must_change_password) === 1) {
+    return (
+      <ForcePasswordModal
+        t={t}
+        token={token}
+        user={user}
+        onDone={(u) => {
+          setUser(u);
+          try { localStorage.setItem("cpgchat-user", JSON.stringify(u)); } catch { /* */ }
         }}
       />
     );

@@ -285,5 +285,9 @@
   "pwaTrustStep3": "کروم: Settings → Privacy and security → Security → Manage certificates → Trusted Root Certification Authorities → Import (فروشگاه Current User؛ معمولاً ادمین نمی‌خواهد).",
   "pwaTrustStep4": "کروم را کامل ببندید (همه پنجره‌ها) و دوباره https://172.19.111.8:5173 را باز کنید.",
   "pwaTrustStep5": "قفل کنار آدرس باید بدون هشدار باشد؛ بعد دکمه نصب CPGChat.",
-  "certSetupIpHint": "راهنمای بدون ادمین: http://172.19.111.8:8787/cert-setup/"
+  "certSetupIpHint": "راهنمای بدون ادمین: http://172.19.111.8:8787/cert-setup/",
+  "pushClosedHint": "برای اعلان وقتی برنامه موبایل بسته است: Add to Home Screen کنید و مجوز اعلان بدهید (iOS ۱۶.۴+).",
+  "backToChat": "بازگشت به چت",
+  "forcePasswordTitle": "لطفاً رمز عبور خود را عوض کنید",
+  "forcePasswordHint": "برای ادامه کار با برنامه باید رمز موقت را عوض کنید. این پنجره بسته نمی‌شود تا رمز جدید ذخیره شود."
 }

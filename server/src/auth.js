@@ -3,12 +3,14 @@ import jwt from "jsonwebtoken";
 import { db } from "./db.js";
 
 const SECRET = process.env.JWT_SECRET || "cpgchat-pilot-change-me";
+// JWT_TTL default 30d so PWA/localStorage sessions survive app close (override via env).
+
 
 export function sign(user) {
   return jwt.sign(
     { id: Number(user.id), role: String(user.role), email: String(user.email) },
     SECRET,
-    { expiresIn: "12h" }
+    { expiresIn: process.env.JWT_TTL || "30d" }
   );
 }
 

@@ -2305,3 +2305,67 @@ span.mention { color:var(--tg-blue); font-weight:600; background:rgba(51,144,236
   50% { opacity: 0.45; }
 }
 .gcall-pip { z-index: 40; }
+
+
+/* ——— Mobile / PWA viewport safety ——— */
+html, body, #root {
+  height: 100%;
+  height: 100dvh;
+  max-width: 100vw;
+  overflow-x: hidden;
+}
+body {
+  overscroll-behavior: none;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.shell-outer {
+  height: 100%;
+  height: 100dvh;
+  max-width: 100vw;
+  overflow: hidden;
+}
+.shell {
+  height: 100%;
+  height: 100dvh;
+  max-width: 100%;
+}
+.admin-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--bg);
+  padding: 12px 4px 8px;
+}
+.admin-back-chat {
+  width: auto !important;
+  margin-top: 0 !important;
+  min-height: 44px;
+  padding-inline: 16px;
+  flex-shrink: 0;
+}
+.force-pw-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: grid;
+  place-items: center;
+  padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
+  background:
+    radial-gradient(900px 420px at 12% 0%, rgba(51, 144, 236, 0.22), transparent 55%),
+    linear-gradient(165deg, #0B3A4D 0%, #134a5f 48%, #1a6b7a 100%);
+}
+.force-pw-card { width: min(400px, 94vw); }
+@media (max-width: 800px) {
+  .nav button, .tabbar button, .composer button, .list-head button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .admin {
+    padding-bottom: max(24px, env(safe-area-inset-bottom));
+  }
+}
