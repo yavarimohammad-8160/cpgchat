@@ -2242,13 +2242,25 @@ app.post("/api/conversations/:id/messages/:messageId/forward", authMiddleware, (
     if (!body && !fileId) return res.status(400).json({ error: "empty" });
     const created = [];
     for (const targetCid of targets) {
+      // Debounce identical forward (same source → same chat by same user) within 20s — stops client re-tap loops.
+      const recent = db.prepare(
+        `SELECT id FROM messages
+         WHERE conversation_id = ? AND sender_id = ? AND forwarded_from_id = ?
+           AND created_at >= datetime('now', '-20 seconds')
+         ORDER BY id DESC LIMIT 1`
+      ).get(targetCid, req.user.id, mid);
+      if (recent?.id) {
+        created.push(presentMessage(loadMessageRow(recent.id), req.user.id));
+        continue;
+      }
       const info = db.prepare(
         "INSERT INTO messages (conversation_id, sender_id, body, file_id, forwarded_from_id, mentions, link_preview, duration_sec) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
       ).run(targetCid, req.user.id, body, fileId, mid, mentions, linkPreview, durationSec);
       const newId = Number(info.lastInsertRowid);
       markConversationRead(targetCid, req.user.id, newId);
-      emitMessageNew(targetCid, newId);
-      created.push(presentMessage(loadMessageRow(newId), req.user.id));
+      const row = loadMessageRow(newId);
+      emitMessageNew(targetCid, newId, row);
+      created.push(presentMessage(row || loadMessageRow(newId), req.user.id));
     }
     if (created.length === 1) return res.status(201).json(created[0]);
     res.status(201).json({ ok: true, count: created.length, messages: created });

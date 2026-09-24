@@ -341,6 +341,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   const activeRef = useRef(null);
   const messagesStateRef = useRef([]);
   const softRefreshTimerRef = useRef(null);
+  const forwardBusyRef = useRef(false);
   const longPressRef = useRef(null);
   const mediaRecorderRef = useRef(null);
   const recordChunksRef = useRef([]);
@@ -1774,34 +1775,42 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
 
   async function forwardToTargets(ids, msgOverride = null) {
     const msg = msgOverride || forwardMsg;
-    if (!active || !msg?.id) return;
+    const srcActive = active;
+    if (!srcActive || !msg?.id) return;
     const targets = [...new Set((ids || []).map(Number).filter((n) => n > 0))];
     if (!targets.length) return;
-    const res = await fetch(apiUrl(`/api/conversations/${active}/messages/${msg.id}/forward`), {
-      method: "POST",
-      headers,
-      body: JSON.stringify(
-        targets.length === 1
-          ? { target_conversation_id: targets[0] }
-          : { target_conversation_ids: targets }
-      )
-    });
+    // Close modal + lock BEFORE fetch so slow networks cannot re-fire a forward loop.
+    if (forwardBusyRef.current) return;
+    forwardBusyRef.current = true;
     setForwardMsg(null);
     setForwardTargets(new Set());
-    if (!res.ok) {
-      setFlash(t.errorGeneric);
-      return;
+    try {
+      const res = await fetch(apiUrl(`/api/conversations/${srcActive}/messages/${msg.id}/forward`), {
+        method: "POST",
+        headers,
+        body: JSON.stringify(
+          targets.length === 1
+            ? { target_conversation_id: targets[0] }
+            : { target_conversation_ids: targets }
+        )
+      });
+      if (!res.ok) {
+        setFlash(t.errorGeneric);
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      if (targets.length === 1 && Number(targets[0]) === Number(srcActive) && data?.id) {
+        setMessages((list) => (list.some((m) => Number(m.id) === Number(data.id)) ? list : [...list, data]));
+      }
+      if (targets.length === 1 && convs.some((c) => isSavedConv(c) && Number(c.id) === Number(targets[0]))) {
+        setFlash(t.savedToSaved || "Saved");
+      } else {
+        setFlash((t.forwardedToN || "Forwarded to {n} chats").replace("{n}", String(targets.length)));
+      }
+      setTimeout(() => setFlash(""), 2500);
+    } finally {
+      forwardBusyRef.current = false;
     }
-    const data = await res.json().catch(() => null);
-    if (targets.length === 1 && Number(targets[0]) === Number(active) && data?.id) {
-      setMessages((list) => (list.some((m) => Number(m.id) === Number(data.id)) ? list : [...list, data]));
-    }
-    if (targets.length === 1 && convs.some((c) => isSavedConv(c) && Number(c.id) === Number(targets[0]))) {
-      setFlash(t.savedToSaved || "Saved");
-    } else {
-      setFlash((t.forwardedToN || "Forwarded to {n} chats").replace("{n}", String(targets.length)));
-    }
-    setTimeout(() => setFlash(""), 2500);
   }
 
   async function forwardTo(targetId) {
