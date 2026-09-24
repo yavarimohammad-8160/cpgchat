@@ -80,7 +80,11 @@ export function notifyUser(userId, payload) {
     title: String(payload?.title || "CPGChat"),
     body: String(payload?.body || ""),
     conversationId: payload?.conversationId == null ? null : Number(payload.conversationId),
-    unread: Number(payload?.unread || 0)
+    unread: Number(payload?.unread || 0),
+    type: payload?.type ? String(payload.type) : "message",
+    tag: payload?.tag ? String(payload.tag) : undefined,
+    from: payload?.from == null ? null : Number(payload.from),
+    video: payload?.video ? true : false
   });
 
   const sends = rows.map((row) => {

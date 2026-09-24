@@ -1,5 +1,5 @@
 /* CPGChat service worker — app-shell cache; network-first for /api and socket; Web Push */
-const CACHE = "cpgchat-shell-v23";
+const CACHE = "cpgchat-shell-v24";
 const PRECACHE = ["/", "/index.html", "/manifest.webmanifest", "/favicon.ico", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/icon-256.png"];
 
 self.addEventListener("install", (event) => {
@@ -92,6 +92,12 @@ self.addEventListener("push", (event) => {
   const body = data.body || "";
   const conversationId = data.conversationId ?? null;
   const unread = Number(data.unread || 0);
+  const type = data.type || "message";
+  const from = data.from != null ? Number(data.from) : null;
+  const video = !!data.video;
+  const tag = data.tag || (type === "call" && from
+    ? `call-${from}`
+    : (conversationId != null ? `cpgchat-${conversationId}` : "cpgchat"));
   event.waitUntil((async () => {
     try {
       if (self.registration.setAppBadge) {
@@ -100,25 +106,40 @@ self.addEventListener("push", (event) => {
     } catch { /* */ }
     await self.registration.showNotification(title, {
       body,
-      tag: conversationId != null ? `cpgchat-${conversationId}` : "cpgchat",
+      tag,
       renotify: true,
-      data: { conversationId, unread }
+      requireInteraction: type === "call",
+      data: { conversationId, unread, type, from, video }
     });
   })());
 });
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const cid = event.notification.data?.conversationId;
+  const nd = event.notification.data || {};
+  const cid = nd.conversationId;
+  const isCall = nd.type === "call";
   event.waitUntil((async () => {
     try { await self.registration.clearAppBadge?.(); } catch { /* */ }
     const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    const msg = isCall
+      ? { type: "incoming-call", conversationId: cid, from: nd.from, video: !!nd.video }
+      : { type: "open-conversation", conversationId: cid };
     for (const client of windows) {
-      try { client.postMessage({ type: "open-conversation", conversationId: cid }); } catch { /* */ }
+      try { client.postMessage(msg); } catch { /* */ }
       if ("focus" in client) return client.focus();
     }
     if (self.clients.openWindow) {
-      const q = cid ? `/?open=${encodeURIComponent(cid)}` : "/";
+      let q = "/";
+      if (isCall && nd.from) {
+        const params = new URLSearchParams();
+        params.set("incomingCall", String(nd.from));
+        if (nd.video) params.set("video", "1");
+        if (cid) params.set("open", String(cid));
+        q = `/?${params.toString()}`;
+      } else if (cid) {
+        q = `/?open=${encodeURIComponent(cid)}`;
+      }
       return self.clients.openWindow(q);
     }
     return undefined;

@@ -2571,12 +2571,96 @@ function emitToUser(userId, event, payload) {
   return found;
 }
 
+/** @type {Map<number, { from: number, name: string, video: boolean, sdp: any, conversationId: number|null, at: number }>} */
+const pendingCalls = new Map();
+const PENDING_CALL_TTL_MS = 90_000;
+
+function clearPendingCall(toUserId, fromUserId) {
+  const to = Number(toUserId);
+  const pending = pendingCalls.get(to);
+  if (!pending) return;
+  if (fromUserId != null && Number(pending.from) !== Number(fromUserId)) return;
+  pendingCalls.delete(to);
+}
+
+function storePendingCall(to, payload) {
+  const id = Number(to);
+  if (!id) return;
+  const prev = pendingCalls.get(id) || {};
+  pendingCalls.set(id, {
+    from: Number(payload.from),
+    name: String(payload.name || prev.name || ""),
+    video: !!(payload.video ?? prev.video),
+    sdp: payload.sdp !== undefined ? payload.sdp : prev.sdp,
+    conversationId: payload.conversationId != null ? Number(payload.conversationId) : (prev.conversationId ?? null),
+    at: Date.now()
+  });
+}
+
+function prunePendingCalls() {
+  const now = Date.now();
+  for (const [id, row] of pendingCalls.entries()) {
+    if (!row || now - Number(row.at || 0) > PENDING_CALL_TTL_MS) pendingCalls.delete(id);
+  }
+}
+
+const callPushSentAt = new Map(); // `${to}:${from}` -> ts
+
+function pushNotifyForCall(toUserId, { from, name, video, conversationId }) {
+  if (!isPushConfigured()) return;
+  const prefs = getNotifPrefs(toUserId);
+  if (!prefs.calls) return;
+  const key = `${Number(toUserId)}:${Number(from)}`;
+  const now = Date.now();
+  const prev = Number(callPushSentAt.get(key) || 0);
+  if (now - prev < 8000) return;
+  callPushSentAt.set(key, now);
+  const caller = String(name || "CPGChat");
+  const title = video ? "تماس تصویری" : "تماس صوتی";
+  const body = `${caller} ${video ? "تماس تصویری" : "تماس صوتی"}…`;
+  notifyUser(toUserId, {
+    title,
+    body,
+    conversationId: conversationId != null ? Number(conversationId) : null,
+    unread: 1,
+    type: "call",
+    tag: `call-${Number(from)}`,
+    from: Number(from),
+    video: !!video
+  }).catch((err) => console.warn("notifyUser call", err?.message || err));
+}
+
+function replayPendingCall(socket, userId) {
+  prunePendingCalls();
+  const pending = pendingCalls.get(Number(userId));
+  if (!pending) return;
+  if (Date.now() - Number(pending.at || 0) > PENDING_CALL_TTL_MS) {
+    pendingCalls.delete(Number(userId));
+    return;
+  }
+  socket.emit("call:ring", {
+    from: pending.from,
+    name: pending.name,
+    video: !!pending.video,
+    conversationId: pending.conversationId
+  });
+  if (pending.sdp) {
+    socket.emit("call:offer", {
+      from: pending.from,
+      name: pending.name,
+      video: !!pending.video,
+      sdp: pending.sdp
+    });
+  }
+}
+
 io.on("connection", (socket) => {
   const uid = Number(socket.user.id);
   socket.join(`user:${uid}`);
   online.set(uid, (online.get(uid) || 0) + 1);
   socket.emit("presence:snapshot", { userIds: [...online.keys()] });
   io.emit("presence", { userId: uid, online: true });
+  try { replayPendingCall(socket, uid); } catch (err) { console.warn("replayPendingCall", err?.message || err); }
 
   socket.on("presence:request", () => {
     socket.emit("presence:snapshot", { userIds: [...online.keys()] });
@@ -2620,21 +2704,51 @@ io.on("connection", (socket) => {
     });
   });
 
+  socket.on("call:ring", (p) => {
+    const to = Number(p?.to);
+    if (!to || to === uid) return;
+    const me = db.prepare("SELECT name FROM users WHERE id = ?").get(uid);
+    const video = !!p?.video;
+    const conversationId = findExistingDm(uid, to);
+    const payload = {
+      from: uid,
+      name: me?.name || "",
+      video,
+      conversationId
+    };
+    storePendingCall(to, { ...payload, sdp: null });
+    emitToUser(to, "call:ring", payload);
+    // Always push as backup (backgrounded PWA / suspended socket in Iran)
+    pushNotifyForCall(to, payload);
+  });
   socket.on("call:offer", (p) => {
     const to = Number(p?.to);
     if (!to || to === uid) return;
     const me = db.prepare("SELECT name FROM users WHERE id = ?").get(uid);
-    const ok = emitToUser(to, "call:offer", {
+    const video = !!p.video;
+    const conversationId = findExistingDm(uid, to);
+    const payload = {
       from: uid,
       name: me?.name || "",
-      video: !!p.video,
+      video,
       sdp: p.sdp
-    });
-    if (!ok) socket.emit("call:unavailable", { to });
+    };
+    const prior = pendingCalls.get(to);
+    const alreadyRang = prior && Number(prior.from) === uid && (Date.now() - Number(prior.at || 0) < 60_000);
+    storePendingCall(to, { ...payload, conversationId });
+    const ok = emitToUser(to, "call:offer", payload);
+    // Push only if caller skipped call:ring (same notification tag would renotify otherwise)
+    if (!p?.renegotiate && !alreadyRang) {
+      pushNotifyForCall(to, { from: uid, name: me?.name || "", video, conversationId });
+    }
+    // Only unavailable when neither socket peer nor push/pending can deliver
+    if (!ok && !isPushConfigured()) socket.emit("call:unavailable", { to });
   });
   socket.on("call:answer", (p) => {
     const to = Number(p?.to);
     if (!to) return;
+    clearPendingCall(uid, to);
+    clearPendingCall(to, uid);
     emitToUser(to, "call:answer", { from: uid, sdp: p.sdp });
   });
   socket.on("call:ice", (p) => {
@@ -2655,11 +2769,15 @@ io.on("connection", (socket) => {
   socket.on("call:hangup", (p) => {
     const to = Number(p?.to);
     if (!to) return;
+    clearPendingCall(to, uid);
+    clearPendingCall(uid, to);
     emitToUser(to, "call:hangup", { from: uid, reason: p.reason || "hangup" });
   });
   socket.on("call:reject", (p) => {
     const to = Number(p?.to);
     if (!to) return;
+    clearPendingCall(uid, to);
+    clearPendingCall(to, uid);
     emitToUser(to, "call:hangup", { from: uid, reason: "reject" });
   });
 
@@ -2762,6 +2880,12 @@ io.on("connection", (socket) => {
           name: me?.name || "",
           title: conv?.title || "",
           video: !!p?.video
+        });
+        pushNotifyForCall(mid, {
+          from: uid,
+          name: me?.name || conv?.title || "",
+          video: !!p?.video,
+          conversationId: cid
         });
       }
     } catch (err) {

@@ -3,7 +3,7 @@ import { avatarColor, initialOf, displayName } from "../names.js";
 
 const MAX_PEERS = 8;
 
-function waitIceGather(pc, ms = 4000) {
+function waitIceGather(pc, ms = 600) {
   if (!pc || pc.iceGatheringState === "complete") return Promise.resolve();
   return new Promise((resolve) => {
     let done = false;
@@ -270,7 +270,7 @@ export default function GroupCallOverlay({
       makingOfferRef.current.set(peerId, true);
       const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
       await pc.setLocalDescription(offer);
-      await waitIceGather(pc);
+      await waitIceGather(pc, 600);
       socket.emit("gcall:signal", {
         conversationId: convId,
         to: peerId,
@@ -319,7 +319,7 @@ export default function GroupCallOverlay({
       pendingIceRef.current.set(from, []);
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
-      await waitIceGather(pc);
+      await waitIceGather(pc, 600);
       socket.emit("gcall:signal", {
         conversationId: convId,
         to: from,
@@ -595,6 +595,7 @@ export default function GroupCallOverlay({
   });
 
   async function toggleFullscreen() {
+    // CSS expand primary — native FS on card/video greys out WebRTC on Android
     const card = gcallCardRef.current;
     const dock = card?.closest?.(".call-dock");
     const exitCss = () => {
@@ -614,15 +615,8 @@ export default function GroupCallOverlay({
         exitCss();
         return;
       }
-      if (card?.classList.contains("call-expanded")) {
+      if (isFullscreen || card?.classList.contains("call-expanded") || dock?.classList.contains("call-expanded")) {
         exitCss();
-        return;
-      }
-      let fsTarget = card;
-      let fsFn = card?.requestFullscreen || card?.webkitRequestFullscreen;
-      if (fsFn) {
-        await fsFn.call(fsTarget);
-        setIsFullscreen(true);
         return;
       }
       enterCss();

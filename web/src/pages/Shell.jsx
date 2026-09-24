@@ -397,11 +397,30 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
 
   useEffect(() => {
     try {
-      const open = Number(new URLSearchParams(window.location.search).get("open"));
+      const params = new URLSearchParams(window.location.search);
+      const open = Number(params.get("open"));
       if (open) {
         setView("chats");
         setActive(open);
         setMobileList(false);
+      }
+      const incomingFrom = Number(params.get("incomingCall"));
+      if (incomingFrom) {
+        setCall((prev) => prev || {
+          role: "callee",
+          video: params.get("video") === "1",
+          peerId: incomingFrom,
+          peerName: "",
+          offer: null,
+          conversationId: open || null
+        });
+        // Clean query so refresh does not re-open the ring UI
+        try {
+          const url = new URL(window.location.href);
+          url.searchParams.delete("incomingCall");
+          url.searchParams.delete("video");
+          window.history.replaceState({}, "", url.pathname + (url.searchParams.toString() ? `?${url.searchParams}` : "") + url.hash);
+        } catch { /* */ }
       }
     } catch { /* */ }
   }, []);
@@ -915,10 +934,63 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
         Number(m.id) === Number(messageId) ? { ...m, reactions: reactions || [] } : m
       )));
     };
+    const notifyIncomingCall = (p) => {
+      try {
+        showDesktopNotification(
+          p.conversationId || 0,
+          { sender_name: p.name || t.user, body: p.video ? (t.video || "Video call") : (t.voice || "Voice call"), sender_id: p.from },
+          "call"
+        );
+      } catch { /* */ }
+    };
+    const onRing = (p) => {
+      if (groupCallRef.current) {
+        socket.emit("call:hangup", { to: p.from, reason: "busy" });
+        return;
+      }
+      if (callRef.current) {
+        if (Number(callRef.current.peerId) === Number(p.from)) {
+          // Already ringing/in-call with this peer — refresh meta
+          setCall((prev) => prev && Number(prev.peerId) === Number(p.from)
+            ? { ...prev, video: !!p.video, peerName: p.name || prev.peerName, conversationId: p.conversationId || prev.conversationId }
+            : prev);
+          return;
+        }
+        socket.emit("call:hangup", { to: p.from, reason: "busy" });
+        return;
+      }
+      setCall({
+        role: "callee",
+        video: !!p.video,
+        peerId: Number(p.from),
+        peerName: p.name || "",
+        offer: null,
+        conversationId: p.conversationId ? Number(p.conversationId) : null
+      });
+      notifyIncomingCall(p);
+    };
     const onOffer = (p) => {
-      if (callRef.current || groupCallRef.current) {
-        // Same peer: mid-call renegotiation (e.g. screen share) — CallOverlay handles call:offer
+      if (groupCallRef.current) {
         if (callRef.current && Number(callRef.current.peerId) === Number(p.from)) return;
+        socket.emit("call:hangup", { to: p.from, reason: "busy" });
+        return;
+      }
+      if (callRef.current) {
+        // Same peer: attach SDP to ringing call, or let CallOverlay handle renegotiate
+        if (Number(callRef.current.peerId) === Number(p.from)) {
+          setCall((prev) => {
+            if (!prev || Number(prev.peerId) !== Number(p.from)) return prev;
+            // Renegotiation mid-call: CallOverlay listens to call:offer
+            if (prev.role === "caller" || prev.offer) return prev;
+            return {
+              ...prev,
+              video: !!p.video,
+              peerName: p.name || prev.peerName,
+              offer: p.sdp
+            };
+          });
+          return;
+        }
         socket.emit("call:hangup", { to: p.from, reason: "busy" });
         return;
       }
@@ -929,6 +1001,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
         peerName: p.name || "",
         offer: p.sdp
       });
+      notifyIncomingCall(p);
     };
     const onTyping = ({ conversationId, userId }) => {
       if (Number(userId) === Number(user.id)) return;
@@ -1003,6 +1076,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       if (!cid) return;
       // keep indicator until local leave; server may still have peers
     };
+    socket.on("call:ring", onRing);
     socket.on("call:offer", onOffer);
     socket.on("gcall:invite", onGInvite);
     socket.on("gcall:peer-joined", onGJoinedBanner);
@@ -1021,8 +1095,23 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     socket.on("typing", onTyping);
     socket.on("typing:stop", onTypingStop);
     const onSwMessage = (ev) => {
-      if (ev.data?.type === "open-conversation") {
-        openConversationFromNotif(ev.data.conversationId);
+      const data = ev.data || {};
+      if (data.type === "open-conversation") {
+        openConversationFromNotif(data.conversationId);
+      } else if (data.type === "incoming-call") {
+        const from = Number(data.from || 0);
+        if (from && !callRef.current && !groupCallRef.current) {
+          setCall({
+            role: "callee",
+            video: !!data.video,
+            peerId: from,
+            peerName: data.name || "",
+            offer: null,
+            conversationId: data.conversationId ? Number(data.conversationId) : null
+          });
+        }
+        if (data.conversationId) openConversationFromNotif(data.conversationId);
+        try { window.focus(); } catch { /* */ }
       }
     };
     navigator.serviceWorker?.addEventListener?.("message", onSwMessage);
@@ -1037,6 +1126,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       socket.off("conversation:updated", onUpdated);
       socket.off("message:deleted", onDeleted);
       socket.off("message:reaction", onReaction);
+      socket.off("call:ring", onRing);
       socket.off("call:offer", onOffer);
       socket.off("gcall:invite", onGInvite);
       socket.off("gcall:peer-joined", onGJoinedBanner);
@@ -1863,10 +1953,15 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     if (!current || current.type !== "dm" || !current.peer?.id) return;
     if (call || groupCall) return;
     setFlash("");
+    const peerId = Number(current.peer.id);
+    // Immediate ring over socket (+ server Web Push) before media permission / ICE
+    try {
+      socket?.emit("call:ring", { to: peerId, video: !!video });
+    } catch { /* */ }
     setCall({
       role: "caller",
       video: !!video,
-      peerId: Number(current.peer.id),
+      peerId,
       peerName: convTitle(current, t)
     });
   }

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { avatarColor, initialOf, displayName } from "../names.js";
 
-function waitIceGather(pc, ms = 4000) {
+function waitIceGather(pc, ms = 600) {
   if (!pc || pc.iceGatheringState === "complete") return Promise.resolve();
   return new Promise((resolve) => {
     let done = false;
@@ -77,6 +77,8 @@ export default function CallOverlay({ t, socket, call, iceServers, turnReady, on
   const startedAt = useRef(new Date().toISOString());
   const connectedAt = useRef(0);
   const makingOffer = useRef(false);
+  const pendingOfferRef = useRef(call.offer || null);
+  const callOfferRef = useRef(call.offer || null);
   const iceRestarted = useRef(false);
   const relayCtx = useRef(null);
   const relayProc = useRef(null);
@@ -378,6 +380,8 @@ export default function CallOverlay({ t, socket, call, iceServers, turnReady, on
 
   async function startCaller() {
     try {
+      // Re-emit ring (Shell already did on tap); server debounces push
+      try { socket?.emit("call:ring", { to: call.peerId, video: !!call.video }); } catch { /* */ }
       await addLocalMedia(!!call.video);
       const pc = ensurePc();
       makingOffer.current = true;
@@ -386,7 +390,8 @@ export default function CallOverlay({ t, socket, call, iceServers, turnReady, on
         offerToReceiveVideo: true
       });
       await pc.setLocalDescription(offer);
-      await waitIceGather(pc);
+      // Trickle ICE via call:ice; brief gather only to include early candidates
+      await waitIceGather(pc, 600);
       socket.emit("call:offer", { to: call.peerId, video: !!call.video, sdp: pc.localDescription });
     } catch (err) {
       setError(mediaErrorMessage(err, t, !!call.video));
@@ -401,17 +406,33 @@ export default function CallOverlay({ t, socket, call, iceServers, turnReady, on
       setStatus("connecting");
       statusRef.current = "connecting";
       setError("");
+      // Offer may arrive after call:ring — wait briefly if needed
+      let remoteOffer = call.offer || pendingOfferRef.current;
+      if (!remoteOffer) {
+        remoteOffer = await new Promise((resolve) => {
+          const start = Date.now();
+          const tick = () => {
+            if (ended.current) return resolve(null);
+            const o = callOfferRef.current || pendingOfferRef.current;
+            if (o) return resolve(o);
+            if (Date.now() - start > 15000) return resolve(null);
+            setTimeout(tick, 100);
+          };
+          tick();
+        });
+      }
+      if (!remoteOffer) throw new Error("missing offer");
+      pendingOfferRef.current = remoteOffer;
       await addLocalMedia(!!call.video);
       const pc = ensurePc();
-      if (!call.offer) throw new Error("missing offer");
-      await pc.setRemoteDescription(new RTCSessionDescription(call.offer));
+      await pc.setRemoteDescription(new RTCSessionDescription(remoteOffer));
       for (const c of pendingIce.current) {
         try { await pc.addIceCandidate(new RTCIceCandidate(c)); } catch { /* */ }
       }
       pendingIce.current = [];
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
-      await waitIceGather(pc);
+      await waitIceGather(pc, 600);
       socket.emit("call:answer", { to: call.peerId, sdp: pc.localDescription });
       attachRemote();
     } catch (err) {
@@ -519,7 +540,8 @@ export default function CallOverlay({ t, socket, call, iceServers, turnReady, on
   }
 
   async function toggleFullscreen() {
-    // Prefer native FS; on iOS Safari fall back to webkitEnterFullscreen / CSS expand.
+    // CSS expand on .call-dock is primary (Android WebRTC video FS often greys out).
+    // iOS: webkitEnterFullscreen only when remote video has painted frames; else CSS.
     if (sharing) {
       setError(t.shareFullscreenHint || "برای تمام‌صفحه، مخاطب باید صفحه را بزرگ کند. پیش‌نمایش محلی باعث چشمک می‌شود.");
       setTimeout(() => setError(""), 3500);
@@ -538,6 +560,8 @@ export default function CallOverlay({ t, socket, call, iceServers, turnReady, on
       box?.classList.add("call-expanded");
       dock?.classList.add("call-expanded");
       setIsFullscreen(true);
+      setTimeout(attachRemote, 50);
+      setTimeout(attachRemote, 250);
     };
 
     try {
@@ -547,38 +571,33 @@ export default function CallOverlay({ t, socket, call, iceServers, turnReady, on
         exitCss();
         return;
       }
-      if (box?.classList.contains("call-expanded") || dock?.classList.contains("call-expanded")) {
+      if (isFullscreen || box?.classList.contains("call-expanded") || dock?.classList.contains("call-expanded")) {
         exitCss();
         return;
       }
-      // iOS: video-only fullscreen API
-      if (main && typeof main.webkitEnterFullscreen === "function") {
+      // iOS Safari/PWA: video webkit FS only if frames are painted
+      const iosVideoFs = main
+        && typeof main.webkitEnterFullscreen === "function"
+        && Number(main.videoWidth || 0) > 0;
+      if (iosVideoFs) {
         try {
           main.webkitEnterFullscreen();
           setIsFullscreen(true);
           setTimeout(attachRemote, 50);
           return;
-        } catch { /* fall through */ }
+        } catch { /* fall through to CSS */ }
       }
-      let fsTarget = null;
-      let fsFn = null;
-      if (main?.requestFullscreen) { fsTarget = main; fsFn = main.requestFullscreen; }
-      else if (main?.webkitRequestFullscreen) { fsTarget = main; fsFn = main.webkitRequestFullscreen; }
-      else if (box?.requestFullscreen) { fsTarget = box; fsFn = box.requestFullscreen; }
-      else if (box?.webkitRequestFullscreen) { fsTarget = box; fsFn = box.webkitRequestFullscreen; }
-      if (fsFn && fsTarget) {
-        await fsFn.call(fsTarget);
-        setIsFullscreen(true);
-        setTimeout(attachRemote, 50);
-        return;
-      }
-      // CSS viewport expand (PWA / iOS without FS API)
+      // Prefer CSS expand — never fullscreen bare <video> (Android grey loader)
       enterCss();
-      setTimeout(attachRemote, 50);
     } catch {
       enterCss();
     }
   }
+
+  useEffect(() => {
+    callOfferRef.current = call.offer || null;
+    if (call.offer) pendingOfferRef.current = call.offer;
+  }, [call.offer]);
 
   useEffect(() => {
     if (call.role === "caller") startCaller();
@@ -639,7 +658,15 @@ export default function CallOverlay({ t, socket, call, iceServers, turnReady, on
       setTimeout(() => finish("unavailable"), 1600);
     };
 
-    const onFs = () => setIsFullscreen(!!(document.fullscreenElement || document.webkitFullscreenElement));
+    const onFs = () => {
+      const native = !!(document.fullscreenElement || document.webkitFullscreenElement);
+      if (native) setIsFullscreen(true);
+      else {
+        const box = videosRef.current;
+        const dock = box?.closest?.(".call-dock");
+        setIsFullscreen(!!(box?.classList.contains("call-expanded") || dock?.classList.contains("call-expanded")));
+      }
+    };
 
     const onFrame = (p) => {
       if (Number(p.from) !== Number(call.peerId) || webrtcOk.current) return;
@@ -749,11 +776,11 @@ export default function CallOverlay({ t, socket, call, iceServers, turnReady, on
   }
 
   return (
-    <div className={`call-dock ${status === "ringing" ? "incoming" : ""}`}>
+    <div className={`call-dock ${status === "ringing" ? "incoming" : ""} ${isFullscreen ? "call-expanded" : ""}`}>
       {remoteAudioEl}
-      <div className={`call-card ${showVideoUi ? "video" : "audio"}`}>
+      <div className={`call-card ${showVideoUi ? "video" : "audio"} ${isFullscreen ? "call-expanded" : ""}`}>
         {showVideoUi ? (
-          <div className="call-videos" ref={videosRef}>
+          <div className={`call-videos ${isFullscreen ? "call-expanded" : ""}`} ref={videosRef}>
             {sharing ? (
               <div className="call-share-placard">
                 <strong>{t.youAreSharing || "شما در حال اشتراک صفحه هستید"}</strong>
@@ -793,7 +820,9 @@ export default function CallOverlay({ t, socket, call, iceServers, turnReady, on
         <div className="call-actions">
           {status === "ringing" ? (
             <>
-              <button type="button" className="call-btn accept" onClick={accept}>{t.acceptCall}</button>
+              <button type="button" className="call-btn accept" onClick={accept}>
+                {call.offer || pendingOfferRef.current ? (t.acceptCall) : (t.connecting || t.acceptCall)}
+              </button>
               <button type="button" className="call-btn end" onClick={reject}>{t.rejectCall}</button>
             </>
           ) : (
