@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { fileApiUrl } from "./apiBase.js";
 import { saveBlob } from "./saveFile.js";
 
@@ -12,6 +12,8 @@ const LABELS = {
   video: "VID",
   file: "FILE"
 };
+
+const BLOB_TIMEOUT_MS = 45000;
 
 export function formatBytes(n) {
   const b = Number(n) || 0;
@@ -35,26 +37,89 @@ export function isMojibakeName(name) {
   return false;
 }
 
+async function fetchFileBlob(fileId, token, signal) {
+  const res = await fetch(fileApiUrl(`/api/files/${fileId}`), {
+    headers: { Authorization: `Bearer ${token}` },
+    signal
+  });
+  if (!res.ok) {
+    const err = new Error(`http_${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
+  return res.blob();
+}
+
+/**
+ * Same-origin /api/files/:id with Bearer → blob URL.
+ * iOS Safari cannot use cross-origin <a download> to Render; this path works in PWA.
+ * Returns { url, status: 'loading'|'ready'|'error', retry }.
+ */
 function useAuthBlobUrl(fileId, token) {
   const [url, setUrl] = useState("");
+  const [status, setStatus] = useState("idle");
+  const [tick, setTick] = useState(0);
+  const retry = useCallback(() => setTick((n) => n + 1), []);
+
   useEffect(() => {
     let dead = false;
     let objectUrl = "";
-    if (!fileId || !token) return undefined;
-    fetch(fileApiUrl(`/api/files/${fileId}`), { headers: { Authorization: `Bearer ${token}` } })
-      .then((r) => (r.ok ? r.blob() : Promise.reject()))
-      .then((b) => {
-        if (dead) return;
-        objectUrl = URL.createObjectURL(b);
-        setUrl(objectUrl);
-      })
-      .catch(() => {});
+    if (!fileId || !token) {
+      setUrl("");
+      setStatus("idle");
+      return undefined;
+    }
+    setStatus("loading");
+    setUrl("");
+
+    async function load() {
+      let lastErr = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const ac = new AbortController();
+        const timer = setTimeout(() => ac.abort(), BLOB_TIMEOUT_MS);
+        try {
+          const blob = await fetchFileBlob(fileId, token, ac.signal);
+          clearTimeout(timer);
+          if (dead) return;
+          objectUrl = URL.createObjectURL(blob);
+          setUrl(objectUrl);
+          setStatus("ready");
+          return;
+        } catch (err) {
+          clearTimeout(timer);
+          lastErr = err;
+          if (dead) return;
+          if (attempt === 0) await new Promise((r) => setTimeout(r, 400));
+        }
+      }
+      if (!dead) {
+        setUrl("");
+        setStatus("error");
+        if (lastErr) console.warn("file blob", fileId, lastErr?.message || lastErr);
+      }
+    }
+
+    load();
     return () => {
       dead = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [fileId, token]);
-  return url;
+  }, [fileId, token, tick]);
+
+  return { url, status, retry };
+}
+
+function LoadFail({ t, onRetry }) {
+  return (
+    <div className="media-load-fail">
+      <span>{t?.downloadFailed || "دریافت فایل ناموفق بود"}</span>
+      {onRetry ? (
+        <button type="button" className="media-retry" onClick={(e) => { e.stopPropagation(); onRetry(); }}>
+          {t?.retry || "تلاش دوباره"}
+        </button>
+      ) : null}
+    </div>
+  );
 }
 
 function MediaLightbox({ url, kind, alt, onClose, onPlayed }) {
@@ -79,9 +144,10 @@ function MediaLightbox({ url, kind, alt, onClose, onPlayed }) {
   );
 }
 
-function FileThumb({ fileId, token, alt, onExpand }) {
-  const url = useAuthBlobUrl(fileId, token);
-  if (!url) return <span className="file-icon image">{LABELS.image}</span>;
+function FileThumb({ fileId, token, alt, onExpand, t }) {
+  const { url, status, retry } = useAuthBlobUrl(fileId, token);
+  if (status === "error") return <LoadFail t={t} onRetry={retry} />;
+  if (!url) return <span className="file-icon image loading">{LABELS.image}</span>;
   return (
     <button type="button" className="file-thumb-btn" onClick={(e) => { e.stopPropagation(); onExpand?.(url); }}>
       <img className="file-thumb" src={url} alt={alt || ""} />
@@ -89,8 +155,8 @@ function FileThumb({ fileId, token, alt, onExpand }) {
   );
 }
 
-function VoiceBubble({ fileId, token, durationSec, onPlayed }) {
-  const url = useAuthBlobUrl(fileId, token);
+function VoiceBubble({ fileId, token, durationSec, onPlayed, t }) {
+  const { url, status, retry } = useAuthBlobUrl(fileId, token);
   const audioRef = useRef(null);
   const [playing, setPlaying] = useState(false);
   const [cur, setCur] = useState(0);
@@ -141,6 +207,7 @@ function VoiceBubble({ fileId, token, durationSec, onPlayed }) {
   const progress = dur > 0 ? Math.min(100, (cur / dur) * 100) : 0;
   const showDur = dur || Number(durationSec) || 0;
 
+  if (status === "error") return <LoadFail t={t} onRetry={retry} />;
   if (!url) return <div className="voice-bubble loading">…</div>;
 
   return (
@@ -162,8 +229,9 @@ function VoiceBubble({ fileId, token, durationSec, onPlayed }) {
   );
 }
 
-function AudioPlayer({ fileId, token, name, onPlayed }) {
-  const url = useAuthBlobUrl(fileId, token);
+function AudioPlayer({ fileId, token, name, onPlayed, t }) {
+  const { url, status, retry } = useAuthBlobUrl(fileId, token);
+  if (status === "error") return <LoadFail t={t} onRetry={retry} />;
   if (!url) return <div className="audio-player loading">…</div>;
   return (
     <div className="audio-player" onClick={(e) => e.stopPropagation()}>
@@ -181,8 +249,9 @@ function AudioPlayer({ fileId, token, name, onPlayed }) {
   );
 }
 
-function VideoPlayer({ fileId, token, name, onExpand, onPlayed }) {
-  const url = useAuthBlobUrl(fileId, token);
+function VideoPlayer({ fileId, token, name, onExpand, onPlayed, t }) {
+  const { url, status, retry } = useAuthBlobUrl(fileId, token);
+  if (status === "error") return <LoadFail t={t} onRetry={retry} />;
   if (!url) return <div className="video-player loading">…</div>;
   return (
     <div className="video-player" onClick={(e) => e.stopPropagation()}>
@@ -229,6 +298,7 @@ export default function FileCard({ message: m, token, t, onPlayed }) {
   const name = m.file_name || t.attach;
   const size = formatBytes(m.file_size);
   const [lightbox, setLightbox] = useState(null);
+  const [dlErr, setDlErr] = useState("");
   const looksVoice = kind === "audio" && (
     /^voice[-_]/i.test(String(m.file_name || "")) ||
     Number(m.duration_sec) > 0 ||
@@ -236,12 +306,17 @@ export default function FileCard({ message: m, token, t, onPlayed }) {
   );
 
   async function download() {
-    const res = await fetch(fileApiUrl(`/api/files/${m.file_id}`), {
-      headers: { Authorization: `Bearer ${token}` }
-    });
-    if (!res.ok) return;
-    const blob = await res.blob();
-    await saveBlob(blob, name, m.file_mime || blob.type);
+    setDlErr("");
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), BLOB_TIMEOUT_MS);
+    try {
+      const blob = await fetchFileBlob(m.file_id, token, ac.signal);
+      clearTimeout(timer);
+      await saveBlob(blob, name, m.file_mime || blob.type);
+    } catch {
+      clearTimeout(timer);
+      setDlErr(t?.downloadFailed || "دریافت فایل ناموفق بود");
+    }
   }
 
   if (kind === "audio" && looksVoice) {
@@ -252,6 +327,7 @@ export default function FileCard({ message: m, token, t, onPlayed }) {
           token={token}
           durationSec={m.duration_sec}
           onPlayed={onPlayed}
+          t={t}
         />
       </div>
     );
@@ -260,8 +336,9 @@ export default function FileCard({ message: m, token, t, onPlayed }) {
   if (kind === "audio") {
     return (
       <div className="media-bubble audio">
-        <AudioPlayer fileId={m.file_id} token={token} name={name} onPlayed={onPlayed} />
+        <AudioPlayer fileId={m.file_id} token={token} name={name} onPlayed={onPlayed} t={t} />
         <button type="button" className="media-dl" onClick={download}>{size} · {t.download}</button>
+        {dlErr ? <div className="media-load-fail">{dlErr}</div> : null}
       </div>
     );
   }
@@ -275,9 +352,11 @@ export default function FileCard({ message: m, token, t, onPlayed }) {
             token={token}
             name={name}
             onPlayed={onPlayed}
+            t={t}
             onExpand={(url) => setLightbox({ url, kind: "video", alt: name })}
           />
           <button type="button" className="media-dl" onClick={download}>{size} · {t.download}</button>
+          {dlErr ? <div className="media-load-fail">{dlErr}</div> : null}
         </div>
         {lightbox ? (
           <MediaLightbox url={lightbox.url} kind={lightbox.kind} alt={lightbox.alt} onClose={() => setLightbox(null)} onPlayed={onPlayed} />
@@ -294,9 +373,11 @@ export default function FileCard({ message: m, token, t, onPlayed }) {
             fileId={m.file_id}
             token={token}
             alt={name}
+            t={t}
             onExpand={(url) => setLightbox({ url, kind: "image", alt: name })}
           />
           <button type="button" className="media-dl" onClick={download}>{size} · {t.download}</button>
+          {dlErr ? <div className="media-load-fail">{dlErr}</div> : null}
         </div>
         {lightbox ? (
           <MediaLightbox url={lightbox.url} kind={lightbox.kind} alt={lightbox.alt} onClose={() => setLightbox(null)} />
@@ -306,12 +387,15 @@ export default function FileCard({ message: m, token, t, onPlayed }) {
   }
 
   return (
-    <button type="button" className={`file-card kind-${kind}`} onClick={download}>
-      <span className={`file-icon ${kind}`}>{LABELS[kind] || LABELS.file}</span>
-      <span className="file-meta">
-        <strong>{name}</strong>
-        <small>{size} · {t.download}</small>
-      </span>
-    </button>
+    <div className="file-card-wrap">
+      <button type="button" className={`file-card kind-${kind}`} onClick={download}>
+        <span className={`file-icon ${kind}`}>{LABELS[kind] || LABELS.file}</span>
+        <span className="file-meta">
+          <strong>{name}</strong>
+          <small>{size} · {t.download}</small>
+        </span>
+      </button>
+      {dlErr ? <div className="media-load-fail">{dlErr}</div> : null}
+    </div>
   );
 }

@@ -70,14 +70,17 @@ async function putContents(githubPath, buffer) {
   const encoded = encodeRepoPath(githubPath);
   const content = buffer.toString("base64");
   let last;
+  // Paths include a unique file id — skip GET-for-sha on the first try.
   for (let attempt = 0; attempt < 4; attempt++) {
     let sha = "";
-    const existing = await gh(`/repos/${owner}/${repo}/contents/${encoded}`);
-    if (existing.status === 200) {
-      const meta = await existing.json().catch(() => ({}));
-      sha = meta.sha || "";
-    } else {
-      await existing.arrayBuffer().catch(() => {});
+    if (attempt > 0) {
+      const existing = await gh(`/repos/${owner}/${repo}/contents/${encoded}`);
+      if (existing.status === 200) {
+        const meta = await existing.json().catch(() => ({}));
+        sha = meta.sha || "";
+      } else {
+        await existing.arrayBuffer().catch(() => {});
+      }
     }
     const res = await gh(`/repos/${owner}/${repo}/contents/${encoded}`, {
       method: "PUT",

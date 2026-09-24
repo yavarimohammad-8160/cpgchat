@@ -15,6 +15,7 @@ import { apiFetch, wakeApi } from "../apiFetch.js";
 import { prefetchUsers } from "../usersCache.js";
 import { subscribePush, unsubscribePush } from "../pushClient.js";
 import { saveBlob } from "../saveFile.js";
+import { compressFilesForUpload } from "../compressImage.js";
 
 function Icon({ d, size = 22, className = "nav-icon" }) {
   return (
@@ -1226,8 +1227,14 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       return;
     }
     setFlash(t.uploadingFiles || "در حال ارسال…");
+    let prepared = files;
+    try {
+      prepared = await compressFilesForUpload(files);
+    } catch {
+      prepared = files;
+    }
     const errors = [];
-    for (const file of files) {
+    for (const file of prepared) {
       const why = rejectReason(file);
       if (why === "too_large") {
         errors.push(`${file.name}: ${t.fileTooLarge}`);
@@ -1245,7 +1252,10 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
         });
         await takeSavedMessage(res);
       } catch (err) {
-        errors.push(`${file.name}: ${err?.message || t.serverDown}`);
+        const msg = err?.code === "timeout"
+          ? (t.uploadTimedOut || err.message)
+          : (err?.message || t.serverDown);
+        errors.push(`${file.name}: ${msg}`);
       } finally {
         setUploadQueue((q) => {
           const i = q.indexOf(file.name);
@@ -1259,10 +1269,13 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   }
 
   async function sendFile(e) {
-    // iOS Safari: FileList is live — clearing value empties the reference.
-    const files = Array.from(e.target.files || []);
-    e.target.value = "";
-    await sendFiles(files);
+    // iOS Safari: FileList is live — copy File refs before clear / compress.
+    const input = e.target;
+    const raw = Array.from(input.files || []);
+    // Keep blobs in memory; clear after copy so the same file can be re-picked.
+    input.value = "";
+    if (!raw.length) return;
+    await sendFiles(raw);
   }
 
   function dtHasFiles(e) {
@@ -1302,12 +1315,14 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     const code = data?.error || err?.code || "";
     if (res.status === 413 || code === "file_too_large" || code === "LIMIT_FILE_SIZE") return `${t.fileTooLarge} (413)`;
     if (code === "file_type_not_allowed" || code === "avatar_type_not_allowed") return data?.message || t.fileTypeInvalid;
+    if (code === "timeout") return t.uploadTimedOut || "ارسال فایل طولانی شد. دوباره تلاش کنید.";
     if (code === "network") return err?.message ? `${t.serverDown} (${err.message})` : t.serverDown;
     const detail = data?.message || code;
     return detail ? `${detail} (${res.status})` : `${t.errorGeneric} (${res.status})`;
   }
 
   async function postForm(path, { file, fieldName = "file", filename, fields } = {}) {
+    const UPLOAD_TIMEOUT_MS = 60_000;
     function buildBody() {
       const fd = new FormData();
       if (filename != null) fd.append(fieldName, file, filename);
@@ -1320,11 +1335,25 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       return fd;
     }
     async function attempt(url) {
-      return fetch(url, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-        body: buildBody()
-      });
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), UPLOAD_TIMEOUT_MS);
+      try {
+        return await fetch(url, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          body: buildBody(),
+          signal: ac.signal
+        });
+      } catch (err) {
+        if (err?.name === "AbortError") {
+          const te = new Error(t.uploadTimedOut || "ارسال فایل طولانی شد. دوباره تلاش کنید.");
+          te.code = "timeout";
+          throw te;
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
     }
     const direct = directApiUrl(path);
     const first = uploadUrl(path);
@@ -1332,17 +1361,18 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     try {
       res = await attempt(first);
     } catch (err) {
+      // Proxy hang/timeout/network: one retry via direct Render (MCI may allow it).
       if (first !== direct) {
         try {
           return await attempt(direct);
         } catch (err2) {
-          const net = new Error(err2?.message || "Failed to fetch");
-          net.code = "network";
+          const net = new Error(err2?.message || err?.message || "Failed to fetch");
+          net.code = err2?.code === "timeout" || err?.code === "timeout" ? "timeout" : "network";
           throw net;
         }
       }
       const net = new Error(err?.message || "Failed to fetch");
-      net.code = "network";
+      net.code = err?.code === "timeout" ? "timeout" : "network";
       throw net;
     }
     // Retry direct only on clear SPA HTML (proxy miss) — never because
@@ -1352,7 +1382,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
         return await attempt(direct);
       } catch (err) {
         const net = new Error(err?.message || "Failed to fetch");
-        net.code = "network";
+        net.code = err?.code === "timeout" ? "timeout" : "network";
         throw net;
       }
     }
@@ -3025,7 +3055,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
                     ref={photoRef}
                     className="file-native"
                     type="file"
-                    accept="image/*,video/*"
+                    accept="image/*,image/heic,image/heif,video/*"
                     multiple
                     onChange={sendFile}
                   />

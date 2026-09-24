@@ -295,5 +295,7 @@
   "connectingServer": "Connecting to server…",
   "retry": "Try again",
   "openingChat": "Opening…",
-  "openChatFirst": "Open a chat first"
+  "openChatFirst": "Open a chat first",
+  "uploadTimedOut": "Upload timed out. Check your connection and try again.",
+  "downloadFailed": "Could not download the file"
 }
