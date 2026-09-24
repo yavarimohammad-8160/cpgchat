@@ -1259,9 +1259,10 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   }
 
   async function sendFile(e) {
-    const list = e.target.files;
+    // iOS Safari: FileList is live — clearing value empties the reference.
+    const files = Array.from(e.target.files || []);
     e.target.value = "";
-    await sendFiles(list);
+    await sendFiles(files);
   }
 
   function dtHasFiles(e) {
