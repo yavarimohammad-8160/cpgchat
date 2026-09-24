@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import http from "node:http";
 import crypto from "node:crypto";
+import { spawnSync } from "node:child_process";
 import express from "express";
 import cors from "cors";
 import multer from "multer";
@@ -973,23 +974,36 @@ function loadMessageRow(mid) {
   `).get(Number(mid));
 }
 
-function emitMessageNew(cid, mid) {
-  const row = loadMessageRow(mid);
-  if (!row) return;
+function emitMessageNew(cid, mid, preloadedRow = null) {
+  // Prefer the row already loaded after INSERT — avoids D1 read-after-write miss.
+  let row = preloadedRow || loadMessageRow(mid);
+  if (!row) {
+    try { spawnSync("sleep", ["0.25"], { stdio: "ignore" }); } catch { /* */ }
+    row = loadMessageRow(mid);
+  }
+  if (!row) {
+    console.warn("emitMessageNew: row missing after retry", { cid, mid });
+    return;
+  }
   const members = new Set(memberIdsOf(cid));
   const convRow = db.prepare(
     "SELECT id, type, title, created_at, kind, unit_key, project_key FROM conversations WHERE id = ?"
   ).get(cid);
+  // Socket emit first (hot path) — do not wait on push / conv refresh.
   if (io) {
     for (const socket of io.sockets.sockets.values()) {
       const uid = Number(socket.user?.id);
       if (!uid || !members.has(uid)) continue;
-      socket.emit("message:new", {
-        conversationId: Number(cid),
-        message: presentMessage(row, uid),
-        unread_count: unreadCount(cid, uid),
-        conversation: null
-      });
+      try {
+        socket.emit("message:new", {
+          conversationId: Number(cid),
+          message: presentMessage(row, uid),
+          unread_count: unreadCount(cid, uid),
+          conversation: null
+        });
+      } catch (err) {
+        console.warn("emit message:new", err?.message || err);
+      }
     }
   }
   setImmediate(() => {
@@ -2017,9 +2031,7 @@ app.post("/api/conversations/:id/messages", authMiddleware, async (req, res) => 
     markConversationRead(cid, req.user.id, mid);
     const msg = loadMessageRow(mid);
     res.status(201).json(presentMessage(msg, req.user.id));
-    setImmediate(() => {
-      try { emitMessageNew(cid, mid); } catch (err) { console.error("emit message", err); }
-    });
+    try { emitMessageNew(cid, mid, msg); } catch (err) { console.error("emit message", err); }
   } catch (err) {
     console.error("create message", err);
     res.status(500).json({ error: "create_failed", message: String(err?.message || err) });
@@ -2096,11 +2108,15 @@ async function storeConversationFile(req, res, cid) {
   ).run(cid, req.user.id, null, fileId, durationSec);
   const mid = Number(msgInfo.lastInsertRowid);
   markConversationRead(cid, req.user.id, mid);
-  const msg = presentMessage(loadMessageRow(mid), req.user.id);
+  let rawRow = loadMessageRow(mid);
+  if (!rawRow) {
+    try { spawnSync("sleep", ["0.25"], { stdio: "ignore" }); } catch { /* */ }
+    rawRow = loadMessageRow(mid);
+  }
+  const msg = presentMessage(rawRow, req.user.id);
   res.status(201).json(msg);
-  setImmediate(() => {
-    try { emitMessageNew(cid, mid); } catch (err) { console.error("emit file message", err); }
-  });
+  // Emit immediately with the row we just wrote — peer should see file in ~1–2s.
+  try { emitMessageNew(cid, mid, rawRow); } catch (err) { console.error("emit file message", err); }
 }
 
 app.delete("/api/conversations/:id/messages/:messageId", authMiddleware, (req, res) => {

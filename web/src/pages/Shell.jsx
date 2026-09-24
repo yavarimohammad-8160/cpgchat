@@ -315,6 +315,10 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   const typingStopRef = useRef(null);
   const fileRef = useRef(null);
   const photoRef = useRef(null);
+  function isIos() {
+    const ua = navigator.userAgent || "";
+    return /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  }
   function preferDirectAttach() {
     if (typeof window === "undefined") return false;
     try {
@@ -324,7 +328,9 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     return false;
   }
   function openNativePicker(ref) {
-    // Sync click in the same user-gesture turn — required on iOS/Android WebView.
+    // Android/desktop: sync click in the same user-gesture turn.
+    // iOS: prefer native <label htmlFor> only — programmatic click + setState drops the FileList.
+    if (isIos()) return;
     try { ref?.current?.click(); } catch { /* */ }
   }
   const msgsRef = useRef(null);
@@ -332,6 +338,8 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   const callRef = useRef(null);
   const groupCallRef = useRef(null);
   const activeRef = useRef(null);
+  const messagesStateRef = useRef([]);
+  const softRefreshTimerRef = useRef(null);
   const longPressRef = useRef(null);
   const mediaRecorderRef = useRef(null);
   const recordChunksRef = useRef([]);
@@ -344,6 +352,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   callRef.current = call;
   groupCallRef.current = groupCall;
   activeRef.current = active;
+  messagesStateRef.current = messages;
   desktopNotifsRef.current = desktopNotifs;
   notifPrefsRef.current = notifPrefs;
   convsRef.current = convs;
@@ -854,7 +863,37 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       applyPeerRead(conversationId, last_read_message_id, userId);
     };
     const onNew = (conv) => upsertConv(conv);
-    const onUpdated = (conv) => upsertConv(conv);
+    const softRefreshMessages = (cid) => {
+      if (!cid || !isViewingConv(cid)) return;
+      if (softRefreshTimerRef.current) clearTimeout(softRefreshTimerRef.current);
+      softRefreshTimerRef.current = setTimeout(() => {
+        apiFetch(`/api/conversations/${cid}/messages`, { headers: { Authorization: `Bearer ${token}` } })
+          .then(async (r) => {
+            if (!r.ok) return;
+            const rows = await r.json();
+            if (!Array.isArray(rows)) return;
+            if (!isViewingConv(cid)) return;
+            setMessages((prev) => {
+              const pending = prev.filter((m) => m.pending);
+              const ids = new Set(rows.map((x) => Number(x.id)));
+              const next = [...rows, ...pending.filter((p) => !ids.has(Number(p.id)))];
+              writeMsgCache(cid, next);
+              return next;
+            });
+          })
+          .catch(() => {});
+      }, 400);
+    };
+    const onUpdated = (conv) => {
+      upsertConv(conv);
+      const cid = Number(conv?.id);
+      if (!cid || !isViewingConv(cid)) return;
+      const localLast = messagesStateRef.current?.[messagesStateRef.current.length - 1];
+      const remoteAt = conv?.last_at;
+      if (remoteAt && (!localLast || String(remoteAt) > String(localLast.created_at || ""))) {
+        softRefreshMessages(cid);
+      }
+    };
     const onDeleted = ({ conversationId, messageId }) => {
       if (Number(conversationId) === Number(activeRef.current)) {
         setMessages((list) => list.map((m) => (
@@ -1214,6 +1253,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     const mime = String(file.type || "").toLowerCase();
     const ext = fileExt(file.name);
     if (mime.startsWith("image/") || mime.startsWith("audio/") || mime.startsWith("video/")) return "";
+    if (mime === "public.heic" || mime === "public.heif") return "";
     if (ALLOWED_FILE_EXT.has(ext)) return "";
     if (!mime || mime === "application/octet-stream") return ALLOWED_FILE_EXT.has(ext) ? "" : "type";
     return "type";
@@ -1221,15 +1261,22 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
 
   async function sendFiles(fileList) {
     const files = [...(fileList || [])].filter(Boolean);
-    if (!files.length) return;
+    if (!files.length) {
+      setFlash(t.noFileSelected || "فایلی انتخاب نشد");
+      return;
+    }
     if (!active) {
       setFlash(t.openChatFirst || "ابتدا یک گفتگو را باز کنید");
       return;
     }
-    setFlash(t.uploadingFiles || "در حال ارسال…");
+    setAttachMenuOpen(false);
+    setEmojiOpen(false);
+    setFlash(`${t.uploadingFiles || "در حال ارسال…"} (${files.length})`);
+    const ios = isIos();
     let prepared = files;
     try {
-      prepared = await compressFilesForUpload(files);
+      // iOS: skip HEIC compress; hard-timeout 2.5s → upload original
+      prepared = await compressFilesForUpload(files, { ios, timeoutMs: 2500 });
     } catch {
       prepared = files;
     }
@@ -1237,28 +1284,32 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     for (const file of prepared) {
       const why = rejectReason(file);
       if (why === "too_large") {
-        errors.push(`${file.name}: ${t.fileTooLarge}`);
+        errors.push(`${file.name || "file"}: ${t.fileTooLarge}`);
         continue;
       }
       if (why === "type") {
-        errors.push(`${file.name}: ${t.fileTypeInvalid}`);
+        errors.push(`${file.name || "file"}: ${t.fileTypeInvalid}`);
         continue;
       }
-      setUploadQueue((q) => [...q, file.name]);
+      const label = file.name || "file";
+      setUploadQueue((q) => [...q, label]);
       try {
+        // Always pass a filename — iOS blobs / HEIC sometimes lack a stable name in FormData.
+        const filename = file.name || `upload-${Date.now()}.bin`;
         const res = await postForm(`/api/conversations/${active}/files`, {
           file,
-          fieldName: "file"
+          fieldName: "file",
+          filename
         });
         await takeSavedMessage(res);
       } catch (err) {
         const msg = err?.code === "timeout"
           ? (t.uploadTimedOut || err.message)
           : (err?.message || t.serverDown);
-        errors.push(`${file.name}: ${msg}`);
+        errors.push(`${label}: ${msg}`);
       } finally {
         setUploadQueue((q) => {
-          const i = q.indexOf(file.name);
+          const i = q.indexOf(label);
           if (i < 0) return q;
           return q.slice(0, i).concat(q.slice(i + 1));
         });
@@ -1269,12 +1320,15 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   }
 
   async function sendFile(e) {
-    // iOS Safari: FileList is live — copy File refs before clear / compress.
+    // iOS Safari: FileList is live — copy File refs BEFORE clear / setState.
     const input = e.target;
     const raw = Array.from(input.files || []);
-    // Keep blobs in memory; clear after copy so the same file can be re-picked.
     input.value = "";
-    if (!raw.length) return;
+    if (!raw.length) {
+      setFlash(t.noFileSelected || "فایلی انتخاب نشد");
+      return;
+    }
+    setFlash(`${t.uploadingFiles || "در حال ارسال…"} (${raw.length})`);
     await sendFiles(raw);
   }
 
@@ -1448,11 +1502,6 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
         return q.slice(0, i).concat(q.slice(i + 1));
       });
     }
-  }
-
-  function isIos() {
-    const ua = navigator.userAgent || "";
-    return /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   }
 
   function pickRecorderMime() {
@@ -1857,13 +1906,72 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     clearTimeout(longPressRef.current);
   }
 
-  function copyMessage(m) {
+  async function copyMessage(m) {
+    setCtxMenu(null);
+    if (!m || m.deleted) return;
+    const isFile = !!(m.file_id || m.file_name);
+    if (isFile && m.file_id) {
+      try {
+        setFlash(t.copyingFile || "در حال کپی فایل…");
+        const res = await fetch(fileApiUrl(`/api/files/${m.file_id}`), {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        if (!res.ok) throw new Error(`http_${res.status}`);
+        const blob = await res.blob();
+        const mime = m.file_mime || blob.type || "application/octet-stream";
+        const name = m.file_name || "file";
+        const typed = blob.type ? blob : new Blob([blob], { type: mime });
+        let wrote = false;
+        if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+          try {
+            const item = new ClipboardItem({ [mime]: typed });
+            await navigator.clipboard.write([item]);
+            wrote = true;
+          } catch {
+            // Many browsers only allow image/png on clipboard — try png for images.
+            if (String(mime).startsWith("image/") && mime !== "image/png") {
+              try {
+                const pngBlob = typed.type === "image/png" ? typed : await (async () => {
+                  try {
+                    const bmp = await createImageBitmap(typed);
+                    const canvas = document.createElement("canvas");
+                    canvas.width = bmp.width;
+                    canvas.height = bmp.height;
+                    canvas.getContext("2d").drawImage(bmp, 0, 0);
+                    bmp.close?.();
+                    return await new Promise((r) => canvas.toBlob(r, "image/png"));
+                  } catch { return null; }
+                })();
+                if (pngBlob) {
+                  await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
+                  wrote = true;
+                }
+              } catch { /* fall through */ }
+            }
+          }
+        }
+        if (wrote) {
+          setFlash(t.copied || "کپی شد");
+        } else {
+          const ok = await saveBlob(typed, name, mime);
+          setFlash(ok ? (t.fileSaved || t.copied || "ذخیره شد") : (t.errorGeneric || "خطا"));
+        }
+        setTimeout(() => setFlash(""), 2500);
+      } catch (err) {
+        setFlash(err?.message || t.errorGeneric);
+        setTimeout(() => setFlash(""), 3500);
+      }
+      return;
+    }
     const body = snippetOf(m);
     if (!body) return;
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(body).catch(() => {});
+    try {
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(body);
+      setFlash(t.copied || "کپی شد");
+      setTimeout(() => setFlash(""), 2000);
+    } catch {
+      setFlash(t.errorGeneric);
     }
-    setCtxMenu(null);
   }
 
   function startReply(m) {
@@ -2299,7 +2407,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   const ctxMessage = ctxMenu?.message;
   const canDeleteCtx = ctxMessage && !ctxMessage.deleted
     && (Number(ctxMessage.sender_id) === Number(user.id) || isAdmin);
-  const canCopyCtx = ctxMessage && !!snippetOf(ctxMessage);
+  const canCopyCtx = ctxMessage && !ctxMessage.deleted && (!!snippetOf(ctxMessage) || !!ctxMessage.file_id);
 
   const contextMenuEl = ctxMenu ? (
     <div
@@ -2328,7 +2436,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
           </button>
         </header>
         <div className="forward-list">
-          {sortConvs(convs.filter((c) => c.id !== active)).map((c) => {
+          {sortConvs(convs).map((c) => {
             const selected = forwardTargets.has(Number(c.id));
             return (
               <button
@@ -2347,11 +2455,11 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
                     {initialOf({ name: convTitle(c, t) }, t)}
                   </span>
                 )}
-                <span>{convTitle(c, t)}</span>
+                <span>{convTitle(c, t)}{sameConvId(c.id, active) ? ` (${t.thisChat || "این گفتگو"})` : ""}</span>
               </button>
             );
           })}
-          {convs.filter((c) => c.id !== active).length === 0 ? (
+          {convs.length === 0 ? (
             <div className="empty">{t.emptyList}</div>
           ) : null}
         </div>
@@ -3024,8 +3132,12 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
                     <label
                       htmlFor="composer-photo-input"
                       className="attach-menu-item"
-                      onClick={() => {
-                        // htmlFor opens picker; explicit sync click first for WebViews that ignore label alone.
+                      onClick={(e) => {
+                        // iOS: native label only — setState/programmatic click in same gesture drops FileList.
+                        if (isIos()) {
+                          e.stopPropagation();
+                          return;
+                        }
                         openNativePicker(photoRef);
                         setAttachMenuOpen(false);
                       }}
@@ -3036,7 +3148,11 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
                     <label
                       htmlFor="composer-file-input"
                       className="attach-menu-item"
-                      onClick={() => {
+                      onClick={(e) => {
+                        if (isIos()) {
+                          e.stopPropagation();
+                          return;
+                        }
                         openNativePicker(fileRef);
                         setAttachMenuOpen(false);
                       }}
@@ -3076,8 +3192,9 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
                         title={t.attach}
                         aria-label={t.attach}
                         onClick={(e) => {
-                          // One-tap on mobile: label htmlFor + sync click (no submenu).
+                          // One-tap: htmlFor opens the picker. On iOS do NOT setState or .click() here.
                           e.stopPropagation();
+                          if (isIos()) return;
                           setEmojiOpen(false);
                           setAttachMenuOpen(false);
                           openNativePicker(fileRef);

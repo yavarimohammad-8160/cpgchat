@@ -297,5 +297,10 @@
   "openingChat": "در حال باز شدن…",
   "openChatFirst": "ابتدا یک گفتگو را باز کنید",
   "uploadTimedOut": "ارسال فایل طولانی شد. اتصال را بررسی کنید و دوباره بفرستید.",
-  "downloadFailed": "دریافت فایل ناموفق بود"
+  "downloadFailed": "دریافت فایل ناموفق بود",
+  "copied": "کپی شد",
+  "copyingFile": "در حال کپی فایل…",
+  "fileSaved": "فایل ذخیره شد",
+  "noFileSelected": "فایلی انتخاب نشد",
+  "thisChat": "این گفتگو"
 }

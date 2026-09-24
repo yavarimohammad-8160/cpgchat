@@ -1,5 +1,5 @@
 /* CPGChat service worker — app-shell cache; network-first for /api and socket; Web Push */
-const CACHE = "cpgchat-shell-v20";
+const CACHE = "cpgchat-shell-v21";
 const PRECACHE = ["/", "/index.html", "/manifest.webmanifest", "/favicon.ico", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/icon-256.png"];
 
 self.addEventListener("install", (event) => {
