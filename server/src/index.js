@@ -2421,7 +2421,26 @@ app.post("/api/call-logs", authMiddleware, (req, res) => {
   }
 });
 
-function buildIceServers() {
+let meteredIceCache = { at: 0, servers: null };
+
+async function fetchMeteredIceServers() {
+  const app = String(process.env.METERED_APP_NAME || "").trim();
+  const apiKey = String(process.env.METERED_TURN_API_KEY || "").trim();
+  if (!app || !apiKey) return null;
+  const now = Date.now();
+  if (meteredIceCache.servers && now - meteredIceCache.at < 5 * 60 * 1000) {
+    return meteredIceCache.servers;
+  }
+  const url = `https://${app}.metered.live/api/v1/turn/credentials?apiKey=${encodeURIComponent(apiKey)}`;
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`metered_ice_http_${r.status}`);
+  const servers = await r.json();
+  if (!Array.isArray(servers) || servers.length < 1) throw new Error("metered_ice_empty");
+  meteredIceCache = { at: now, servers };
+  return servers;
+}
+
+function buildStaticIceServers() {
   const iceServers = [
     { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] }
   ];
@@ -2434,11 +2453,32 @@ function buildIceServers() {
       credential: process.env.TURN_PASS || ""
     });
   }
-  return { iceServers, turn: urls.length > 0 };
+  return { iceServers, turn: urls.length > 0, provider: urls.length ? "env" : "stun-only" };
 }
 
-app.get("/api/call/ice", authMiddleware, (_req, res) => {
-  res.json(buildIceServers());
+async function buildIceServers() {
+  try {
+    const metered = await fetchMeteredIceServers();
+    if (metered) {
+      const iceServers = [
+        { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] },
+        ...metered
+      ];
+      return { iceServers, turn: true, provider: "metered" };
+    }
+  } catch (err) {
+    console.error("metered ice", err?.message || err);
+  }
+  return buildStaticIceServers();
+}
+
+app.get("/api/call/ice", authMiddleware, async (_req, res) => {
+  try {
+    res.json(await buildIceServers());
+  } catch (err) {
+    console.error("ice", err);
+    res.status(500).json({ error: "ice_failed" });
+  }
 });
 
 app.use((err, _req, res, _next) => {
