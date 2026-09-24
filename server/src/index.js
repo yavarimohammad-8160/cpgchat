@@ -2520,9 +2520,13 @@ const GCALL_MAX = 8;
 
 function emitToUser(userId, event, payload) {
   if (!io) return false;
-  let found = false;
+  const id = Number(userId);
+  if (!id) return false;
+  io.to(`user:${id}`).emit(event, payload);
+  // Also fan-out by scan as belt-and-suspenders (multi-tab / race on join)
+  let found = online.has(id);
   for (const s of io.sockets.sockets.values()) {
-    if (Number(s.user?.id) === Number(userId)) {
+    if (Number(s.user?.id) === id) {
       s.emit(event, payload);
       found = true;
     }
@@ -2532,9 +2536,14 @@ function emitToUser(userId, event, payload) {
 
 io.on("connection", (socket) => {
   const uid = Number(socket.user.id);
+  socket.join(`user:${uid}`);
   online.set(uid, (online.get(uid) || 0) + 1);
   socket.emit("presence:snapshot", { userIds: [...online.keys()] });
   io.emit("presence", { userId: uid, online: true });
+
+  socket.on("presence:request", () => {
+    socket.emit("presence:snapshot", { userIds: [...online.keys()] });
+  });
 
   const rooms = db.prepare("SELECT conversation_id FROM members WHERE user_id = ?").all(uid);
   for (const r of rooms) socket.join(`conv:${r.conversation_id}`);
@@ -2577,10 +2586,6 @@ io.on("connection", (socket) => {
   socket.on("call:offer", (p) => {
     const to = Number(p?.to);
     if (!to || to === uid) return;
-    if (!online.has(to)) {
-      socket.emit("call:unavailable", { to });
-      return;
-    }
     const me = db.prepare("SELECT name FROM users WHERE id = ?").get(uid);
     const ok = emitToUser(to, "call:offer", {
       from: uid,

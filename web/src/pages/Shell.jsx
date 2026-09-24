@@ -775,6 +775,13 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
 
   useEffect(() => {
     if (!socket) return;
+    const syncLive = () => {
+      try { socket.emit("presence:request"); } catch { /* ignore */ }
+      loadConvs(activeRef.current).catch(() => {});
+    };
+    socket.on("connect", syncLive);
+    socket.on("reconnect", syncLive);
+    if (socket.connected) syncLive();
     const onSnap = ({ userIds }) => setOnlineIds(new Set((userIds || []).map(Number)));
     const onPresence = ({ userId, online }) => {
       setOnlineIds((prev) => {
@@ -963,6 +970,8 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     };
     navigator.serviceWorker?.addEventListener?.("message", onSwMessage);
     return () => {
+      socket.off("connect", syncLive);
+      socket.off("reconnect", syncLive);
       socket.off("presence:snapshot", onSnap);
       socket.off("presence", onPresence);
       socket.off("message:new", onMsg);

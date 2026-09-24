@@ -86,9 +86,14 @@ export function fileApiUrl(path) {
   return uploadUrl(path);
 }
 
-/** Socket.IO goes straight to the API host over wss, never through the Pages /api proxy. */
+/**
+ * Socket.IO must use same-origin on chat.cpg-pars.ir so the Pages worker
+ * proxies it. Direct wss to chat-api (Render) is blocked on many Iranian ISPs,
+ * which breaks presence, live chat, and call ringing for minutes at a time.
+ */
 export function getSocketUrl() {
   if (isLocalDevHost(hostname)) return "";
+  if (preferCloudflareProxy(hostname)) return "";
   return DIRECT_API;
 }
 

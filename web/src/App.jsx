@@ -196,14 +196,19 @@ export default function App() {
   const socket = useMemo(() => {
     if (!token || !user || Number(user.must_change_password) === 1) return null;
     const base = getSocketUrl();
-    return base
-      ? io(base, {
-          path: "/socket.io",
-          auth: { token },
-          withCredentials: true,
-          transports: ["websocket", "polling"]
-        })
-      : io({ path: "/socket.io", auth: { token }, withCredentials: true });
+    const opts = {
+      path: "/socket.io",
+      auth: { token },
+      withCredentials: true,
+      // Polling first survives CF proxy + Iranian NATs; then upgrade to websocket.
+      transports: ["polling", "websocket"],
+      reconnection: true,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 800,
+      reconnectionDelayMax: 8000,
+      timeout: 20000
+    };
+    return base ? io(base, opts) : io(opts);
   }, [token, user]);
 
   if (token && !user) {
