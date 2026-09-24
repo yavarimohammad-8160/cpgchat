@@ -96,6 +96,8 @@ export default function GroupCallOverlay({
   const [error, setError] = useState("");
   const [elapsed, setElapsed] = useState(0);
   const [minimized, setMinimized] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const gcallCardRef = useRef(null);
   const [sharing, setSharing] = useState(false);
   const [peers, setPeers] = useState([]); // [{ id, name }]
   const [remoteStreams, setRemoteStreams] = useState({}); // id -> MediaStream
@@ -592,6 +594,43 @@ export default function GroupCallOverlay({
     );
   });
 
+  async function toggleFullscreen() {
+    const card = gcallCardRef.current;
+    const dock = card?.closest?.(".call-dock");
+    const exitCss = () => {
+      card?.classList.remove("call-expanded");
+      dock?.classList.remove("call-expanded");
+      setIsFullscreen(false);
+    };
+    const enterCss = () => {
+      card?.classList.add("call-expanded");
+      dock?.classList.add("call-expanded");
+      setIsFullscreen(true);
+    };
+    try {
+      if (document.fullscreenElement || document.webkitFullscreenElement) {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+        exitCss();
+        return;
+      }
+      if (card?.classList.contains("call-expanded")) {
+        exitCss();
+        return;
+      }
+      let fsTarget = card;
+      let fsFn = card?.requestFullscreen || card?.webkitRequestFullscreen;
+      if (fsFn) {
+        await fsFn.call(fsTarget);
+        setIsFullscreen(true);
+        return;
+      }
+      enterCss();
+    } catch {
+      enterCss();
+    }
+  }
+
   if (minimized) {
     return (
       <div className="call-pip minimized gcall-pip">
@@ -614,8 +653,14 @@ export default function GroupCallOverlay({
   }
 
   return (
-    <div className="call-dock gcall-dock">
-      <div className={`call-card gcall-card ${videoWanted.current || sharing || peers.some((p) => remoteStreams[p.id]?.getVideoTracks()?.length) ? "video" : "audio"}`}>
+    <div className={`call-dock gcall-dock ${isFullscreen ? "call-expanded" : ""}`}>
+      <div
+        ref={gcallCardRef}
+        className={`call-card gcall-card ${videoWanted.current || sharing || peers.some((p) => remoteStreams[p.id]?.getVideoTracks()?.length) ? "video" : "audio"} ${isFullscreen ? "call-expanded" : ""}`}
+      >
+        <button type="button" className="call-fs-btn" onClick={toggleFullscreen}>
+          {isFullscreen ? (t.exitFullscreen || "خروج از تمام‌صفحه") : (t.fullscreen || "تمام‌صفحه")}
+        </button>
         <div className="gcall-grid">
           <div className="gcall-tile gcall-local-tile">
             {sharing ? (

@@ -1901,6 +1901,56 @@ p.error { color: #b42318; font-size: 13px; }
   cursor: pointer;
 }
 .call-fs-btn:hover { background: rgba(0, 0, 0, 0.75); }
+
+/* CSS fullscreen / expand fallback (iOS PWA — no Fullscreen API on div) */
+.call-dock.call-expanded {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 2147483000 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border-radius: 0 !important;
+  background: #000 !important;
+  display: flex !important;
+  align-items: stretch !important;
+  justify-content: center !important;
+}
+.call-dock.call-expanded .call-card,
+.call-card.call-expanded {
+  width: 100% !important;
+  max-width: none !important;
+  height: 100% !important;
+  max-height: none !important;
+  border-radius: 0 !important;
+  margin: 0 !important;
+}
+.call-dock.call-expanded .call-videos,
+.call-videos.call-expanded {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  aspect-ratio: auto;
+  border-radius: 0;
+}
+.call-dock.call-expanded .call-remote,
+.call-videos.call-expanded .call-remote {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.call-dock.call-expanded .gcall-grid {
+  flex: 1;
+  height: 100%;
+  max-height: none;
+}
+.call-dock.call-expanded .call-info {
+  display: none;
+}
+
 /* Fullscreen on the MAIN video element (preferred — shows share/remote large) */
 .call-remote:fullscreen,
 .call-remote:-webkit-full-screen {

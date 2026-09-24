@@ -208,7 +208,27 @@ function VoiceBubble({ fileId, token, durationSec, onPlayed, t }) {
   const showDur = dur || Number(durationSec) || 0;
 
   if (status === "error") return <LoadFail t={t} onRetry={retry} />;
-  if (!url) return <div className="voice-bubble loading">…</div>;
+  if (!url) {
+    // Never leave an infinite "…" — show duration + retry affordance while blob loads.
+    return (
+      <div className="voice-bubble loading" onClick={(e) => e.stopPropagation()}>
+        <button type="button" className="voice-play" disabled aria-label="Loading">…</button>
+        <div className="voice-wave">
+          <div className="voice-wave-bars" aria-hidden="true">
+            {Array.from({ length: 24 }).map((_, i) => (
+              <span key={i} style={{ height: `${30 + ((i * 37) % 70)}%` }} />
+            ))}
+          </div>
+        </div>
+        <span className="voice-dur">{formatDuration(showDur)}</span>
+        {status === "loading" ? null : (
+          <button type="button" className="media-retry" onClick={(e) => { e.stopPropagation(); retry(); }}>
+            {t?.retry || "تلاش دوباره"}
+          </button>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="voice-bubble" onClick={(e) => e.stopPropagation()}>

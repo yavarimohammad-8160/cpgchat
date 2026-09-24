@@ -519,7 +519,7 @@ export default function CallOverlay({ t, socket, call, iceServers, turnReady, on
   }
 
   async function toggleFullscreen() {
-    // Only useful for VIEWERS of remote video/screen — never fullscreen local share (feedback flicker)
+    // Prefer native FS; on iOS Safari fall back to webkitEnterFullscreen / CSS expand.
     if (sharing) {
       setError(t.shareFullscreenHint || "برای تمام‌صفحه، مخاطب باید صفحه را بزرگ کند. پیش‌نمایش محلی باعث چشمک می‌شود.");
       setTimeout(() => setError(""), 3500);
@@ -527,15 +527,57 @@ export default function CallOverlay({ t, socket, call, iceServers, turnReady, on
     }
     const main = remoteVideoRef.current;
     const box = videosRef.current;
+    const dock = box?.closest?.(".call-dock") || box?.parentElement;
+
+    const exitCss = () => {
+      box?.classList.remove("call-expanded");
+      dock?.classList.remove("call-expanded");
+      setIsFullscreen(false);
+    };
+    const enterCss = () => {
+      box?.classList.add("call-expanded");
+      dock?.classList.add("call-expanded");
+      setIsFullscreen(true);
+    };
+
     try {
-      if (document.fullscreenElement) {
-        await document.exitFullscreen?.();
+      if (document.fullscreenElement || document.webkitFullscreenElement) {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+        exitCss();
         return;
       }
-      if (main?.requestFullscreen) await main.requestFullscreen();
-      else if (box?.requestFullscreen) await box.requestFullscreen();
+      if (box?.classList.contains("call-expanded") || dock?.classList.contains("call-expanded")) {
+        exitCss();
+        return;
+      }
+      // iOS: video-only fullscreen API
+      if (main && typeof main.webkitEnterFullscreen === "function") {
+        try {
+          main.webkitEnterFullscreen();
+          setIsFullscreen(true);
+          setTimeout(attachRemote, 50);
+          return;
+        } catch { /* fall through */ }
+      }
+      let fsTarget = null;
+      let fsFn = null;
+      if (main?.requestFullscreen) { fsTarget = main; fsFn = main.requestFullscreen; }
+      else if (main?.webkitRequestFullscreen) { fsTarget = main; fsFn = main.webkitRequestFullscreen; }
+      else if (box?.requestFullscreen) { fsTarget = box; fsFn = box.requestFullscreen; }
+      else if (box?.webkitRequestFullscreen) { fsTarget = box; fsFn = box.webkitRequestFullscreen; }
+      if (fsFn && fsTarget) {
+        await fsFn.call(fsTarget);
+        setIsFullscreen(true);
+        setTimeout(attachRemote, 50);
+        return;
+      }
+      // CSS viewport expand (PWA / iOS without FS API)
+      enterCss();
       setTimeout(attachRemote, 50);
-    } catch { /* */ }
+    } catch {
+      enterCss();
+    }
   }
 
   useEffect(() => {
@@ -597,7 +639,7 @@ export default function CallOverlay({ t, socket, call, iceServers, turnReady, on
       setTimeout(() => finish("unavailable"), 1600);
     };
 
-    const onFs = () => setIsFullscreen(!!document.fullscreenElement);
+    const onFs = () => setIsFullscreen(!!(document.fullscreenElement || document.webkitFullscreenElement));
 
     const onFrame = (p) => {
       if (Number(p.from) !== Number(call.peerId) || webrtcOk.current) return;
@@ -621,6 +663,7 @@ export default function CallOverlay({ t, socket, call, iceServers, turnReady, on
     socket.on("call:hangup", onHangup);
     socket.on("call:unavailable", onUnavail);
     document.addEventListener("fullscreenchange", onFs);
+    document.addEventListener("webkitfullscreenchange", onFs);
 
     return () => {
       socket.off("call:answer", onAnswer);
@@ -631,6 +674,7 @@ export default function CallOverlay({ t, socket, call, iceServers, turnReady, on
       socket.off("call:hangup", onHangup);
       socket.off("call:unavailable", onUnavail);
       document.removeEventListener("fullscreenchange", onFs);
+      document.removeEventListener("webkitfullscreenchange", onFs);
       if (!ended.current) cleanup();
     };
   }, [socket, call.peerId, call.role]);
@@ -725,7 +769,7 @@ export default function CallOverlay({ t, socket, call, iceServers, turnReady, on
               <video ref={localVideoRef} className="call-local" autoPlay playsInline muted />
             ) : null}
             {sharing ? <span className="call-share-badge">{t.sharingScreen || "Sharing"}</span> : null}
-            {!sharing && remoteHasVideo ? (
+            {!sharing ? (
               <button type="button" className="call-fs-btn" onClick={toggleFullscreen}>
                 {isFullscreen ? (t.exitFullscreen || "خروج از تمام‌صفحه") : (t.fullscreen || "تمام‌صفحه")}
               </button>

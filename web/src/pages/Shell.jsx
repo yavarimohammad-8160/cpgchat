@@ -271,6 +271,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   const [mentionStart, setMentionStart] = useState(-1);
   const [chatMembers, setChatMembers] = useState([]);
   const recordSecsRef = useRef(0);
+  const recordStartedAtRef = useRef(0);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [dropActive, setDropActive] = useState(false);
@@ -725,9 +726,10 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   useEffect(() => {
     function closeFloatingUi(e) {
       const tEl = e.target;
-      if (tEl?.closest?.(".msg-react-strip, .msg-react-trigger, .attach-menu, .composer-wrap, .emoji-panel, .msg-ctx-menu")) return;
+      if (tEl?.closest?.(".msg-react-strip, .msg-react-trigger, .attach-menu, .composer-wrap, .emoji-panel, .msg-ctx-menu, .header-menu-pop, .call-btns")) return;
       setReactStripId(null);
       setAttachMenuOpen(false);
+      setHeaderMenu(false);
     }
     document.addEventListener("click", closeFloatingUi);
     return () => document.removeEventListener("click", closeFloatingUi);
@@ -890,6 +892,8 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       if (!cid || !isViewingConv(cid)) return;
       const localLast = messagesStateRef.current?.[messagesStateRef.current.length - 1];
       const remoteAt = conv?.last_at;
+      // Skip if we already have a message at/after this timestamp (avoids remounting voice blobs mid-fetch).
+      if (remoteAt && localLast && String(localLast.created_at || "") >= String(remoteAt)) return;
       if (remoteAt && (!localLast || String(remoteAt) > String(localLast.created_at || ""))) {
         softRefreshMessages(cid);
       }
@@ -1049,12 +1053,14 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   }, [messages, active]);
 
   useEffect(() => {
-    if (!ctxMenu && !forwardMsg && !emojiOpen) return undefined;
+    if (!ctxMenu && !forwardMsg && !emojiOpen && !headerMenu) return undefined;
     function onKey(e) {
       if (e.key === "Escape") {
         setCtxMenu(null);
         setForwardMsg(null);
         setEmojiOpen(false);
+        setHeaderMenu(false);
+        setLeaveId(null);
       }
     }
     function onClick() {
@@ -1066,7 +1072,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("click", onClick);
     };
-  }, [ctxMenu, forwardMsg, emojiOpen]);
+  }, [ctxMenu, forwardMsg, emojiOpen, headerMenu]);
 
   function emitTypingStop(cid) {
     if (!socket || !cid) return;
@@ -1543,35 +1549,51 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
         if (ev.data && ev.data.size) recordChunksRef.current.push(ev.data);
       };
       rec.onstop = async () => {
+        clearInterval(recordTimerRef.current);
+        recordTimerRef.current = null;
+        setRecording(false);
         const chunks = recordChunksRef.current;
         recordChunksRef.current = [];
-        stream.getTracks().forEach((tr) => tr.stop());
+        try { stream.getTracks().forEach((tr) => tr.stop()); } catch { /* */ }
         recordStreamRef.current = null;
+        mediaRecorderRef.current = null;
         const type = rec.mimeType || mime || (isIos() ? "audio/mp4" : "audio/webm");
         const blob = new Blob(chunks, { type });
+        const elapsedMs = recordStartedAtRef.current
+          ? Math.max(0, Date.now() - recordStartedAtRef.current)
+          : (recordSecsRef.current || 0) * 1000;
+        recordStartedAtRef.current = 0;
+        // Short but valid clips often finish before the 1s tick — use wall-clock, min 1s when audio exists.
+        let dur = Math.max(0, Math.round(elapsedMs / 1000));
+        if (blob.size >= 200 && dur < 1) dur = 1;
+        setRecordSecs(0);
+        recordSecsRef.current = 0;
         if (blob.size < 200) {
           setFlash(t.voiceTooShort || t.errorGeneric);
+          setTimeout(() => setFlash(""), 2500);
           return;
         }
         const ext = voiceExt(type);
-        const dur = recordSecsRef.current || 0;
         try {
           await uploadBlobAsFile(blob, `voice-${Date.now()}.${ext}`, dur);
         } catch (err) {
           setFlash(err?.message || t.serverDown);
+          setTimeout(() => setFlash(""), 3500);
         }
-        setRecordSecs(0);
-        recordSecsRef.current = 0;
       };
-      rec.start();
+      recordStartedAtRef.current = Date.now();
+      rec.start(250);
       setRecording(true);
       setRecordSecs(0);
       clearInterval(recordTimerRef.current);
       recordSecsRef.current = 0;
       recordTimerRef.current = setInterval(() => {
-        recordSecsRef.current += 1;
-        setRecordSecs(recordSecsRef.current);
-      }, 1000);
+        const sec = recordStartedAtRef.current
+          ? Math.max(0, Math.floor((Date.now() - recordStartedAtRef.current) / 1000))
+          : recordSecsRef.current + 1;
+        recordSecsRef.current = sec;
+        setRecordSecs(sec);
+      }, 250);
     } catch {
       setFlash(t.micDenied || t.mediaError);
       setRecording(false);
@@ -2850,30 +2872,30 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
                   <button
                     type="button"
                     className="ghost"
-                    title={t.leaveChat}
-                    onClick={() => setHeaderMenu((v) => !v)}
+                    title={t.more || t.leaveChat}
+                    onClick={(e) => { e.stopPropagation(); setHeaderMenu((v) => !v); }}
                   >
                     <Icon d={ICONS.more} size={20} className="" />
                   </button>
                   {headerMenu ? (
-                    <div className="header-menu-pop">
+                    <div className="header-menu-pop" onClick={(e) => e.stopPropagation()}>
                       <button
                         type="button"
                         className="ghost texty"
-                        onClick={() => patchConvPrefs(current.id, { pinned: !Number(current.pinned) })}
+                        onClick={() => { setHeaderMenu(false); patchConvPrefs(current.id, { pinned: !Number(current.pinned) }); }}
                       >
                         {Number(current.pinned) ? t.unpinChat : t.pinChat}
                       </button>
                       <button
                         type="button"
                         className="ghost texty"
-                        onClick={() => patchConvPrefs(current.id, { muted: !Number(current.muted) })}
+                        onClick={() => { setHeaderMenu(false); patchConvPrefs(current.id, { muted: !Number(current.muted) }); }}
                       >
                         {Number(current.muted) ? t.unmuteChat : t.muteChat}
                       </button>
                       {leaveId === current.id ? (
                         <>
-                          <button type="button" className="ghost texty danger" onClick={() => leaveConversation(current.id)}>{t.confirm}</button>
+                          <button type="button" className="ghost texty danger" onClick={() => { setHeaderMenu(false); leaveConversation(current.id); }}>{t.confirm}</button>
                           <button type="button" className="ghost texty" onClick={() => { setLeaveId(null); setHeaderMenu(false); }}>{t.cancel}</button>
                         </>
                       ) : !isSavedConv(current) ? (
