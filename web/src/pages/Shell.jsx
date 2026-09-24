@@ -1208,7 +1208,12 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
 
   async function sendFiles(fileList) {
     const files = [...(fileList || [])].filter(Boolean);
-    if (!files.length || !active) return;
+    if (!files.length) return;
+    if (!active) {
+      setFlash(t.openChatFirst || "ابتدا یک گفتگو را باز کنید");
+      return;
+    }
+    setFlash(t.uploadingFiles || "در حال ارسال…");
     const errors = [];
     for (const file of files) {
       const why = rejectReason(file);
@@ -1221,10 +1226,11 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
         continue;
       }
       setUploadQueue((q) => [...q, file.name]);
-      const fd = new FormData();
-      fd.append("file", file);
       try {
-        const res = await postForm(`/api/conversations/${active}/files`, fd);
+        const res = await postForm(`/api/conversations/${active}/files`, {
+          file,
+          fieldName: "file"
+        });
         await takeSavedMessage(res);
       } catch (err) {
         errors.push(`${file.name}: ${err?.message || t.serverDown}`);
@@ -1237,6 +1243,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       }
     }
     if (errors.length) setFlash(errors.join(" · "));
+    else setFlash("");
   }
 
   async function sendFile(e) {
@@ -1287,17 +1294,34 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     return detail ? `${detail} (${res.status})` : `${t.errorGeneric} (${res.status})`;
   }
 
-  async function postForm(path, fd) {
-    const opts = { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: fd };
+  async function postForm(path, { file, fieldName = "file", filename, fields } = {}) {
+    function buildBody() {
+      const fd = new FormData();
+      if (filename != null) fd.append(fieldName, file, filename);
+      else fd.append(fieldName, file);
+      if (fields) {
+        for (const [k, v] of Object.entries(fields)) {
+          if (v != null && v !== "") fd.append(k, String(v));
+        }
+      }
+      return fd;
+    }
+    async function attempt(url) {
+      return fetch(url, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: buildBody()
+      });
+    }
     const direct = directApiUrl(path);
     const first = uploadUrl(path);
     let res;
     try {
-      res = await fetch(first, opts);
+      res = await attempt(first);
     } catch (err) {
       if (first !== direct) {
         try {
-          return await fetch(direct, opts);
+          return await attempt(direct);
         } catch (err2) {
           const net = new Error(err2?.message || "Failed to fetch");
           net.code = "network";
@@ -1308,10 +1332,11 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       net.code = "network";
       throw net;
     }
-    const ct = res.headers.get("content-type") || "";
-    if (first !== direct && (isSpaHtmlResponse(res) || !ct.includes("json"))) {
+    // Retry direct only on clear SPA HTML (proxy miss) — never because
+    // Content-Type is non-json when the API already returned an error body.
+    if (first !== direct && isSpaHtmlResponse(res)) {
       try {
-        return await fetch(direct, opts);
+        return await attempt(direct);
       } catch (err) {
         const net = new Error(err?.message || "Failed to fetch");
         net.code = "network";
@@ -1336,21 +1361,49 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       writeMsgCache(active, next);
       return next;
     });
+    const cid = Number(active);
+    const preview = data?.body || (data?.file_id || data?.file_name ? (t.notifFile || "یک فایل") : "") || null;
+    setConvs((list) => sortConvs(list.map((c) => (
+      sameConvId(c.id, cid)
+        ? {
+            ...c,
+            last_body: preview || c.last_body,
+            last_at: data?.created_at || c.last_at
+          }
+        : c
+    ))));
     return data;
   }
 
   async function uploadBlobAsFile(blob, filename, durationSec = null) {
-    if (!active || !blob) return;
-    const fd = new FormData();
-    fd.append("file", blob, filename);
-    if (durationSec != null && Number(durationSec) > 0) {
-      fd.append("duration_sec", String(Math.round(Number(durationSec))));
+    if (!blob) return;
+    if (!active) {
+      setFlash(t.openChatFirst || "ابتدا یک گفتگو را باز کنید");
+      return;
     }
-    const res = await postForm(`/api/conversations/${active}/files`, fd);
+    setFlash(t.uploadingFiles || "در حال ارسال…");
+    setUploadQueue((q) => [...q, filename]);
+    const fields = {};
+    if (durationSec != null && Number(durationSec) > 0) {
+      fields.duration_sec = String(Math.round(Number(durationSec)));
+    }
     try {
+      const res = await postForm(`/api/conversations/${active}/files`, {
+        file: blob,
+        fieldName: "file",
+        filename,
+        fields
+      });
       await takeSavedMessage(res);
+      setFlash("");
     } catch (err) {
       setFlash(err?.message || t.errorGeneric);
+    } finally {
+      setUploadQueue((q) => {
+        const i = q.indexOf(filename);
+        if (i < 0) return q;
+        return q.slice(0, i).concat(q.slice(i + 1));
+      });
     }
   }
 
@@ -1883,15 +1936,14 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     setProfileMsg("");
     setProfileErr("");
     setFlash("");
-    const fd = new FormData();
+    let avatarFile = file;
     try {
-      const cropped = await cropSquareFile(file);
-      fd.append("avatar", cropped);
+      avatarFile = await cropSquareFile(file);
     } catch {
-      fd.append("avatar", file);
+      avatarFile = file;
     }
     try {
-      const res = await postForm("/api/me/avatar", fd);
+      const res = await postForm("/api/me/avatar", { file: avatarFile, fieldName: "avatar" });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         const errText = explainUpload(res, data);
@@ -1985,8 +2037,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       turnReady={turnReady}
       onSendFile={() => {
         setView("chats");
-        setAttachMenuOpen(true);
-        setTimeout(() => fileRef.current?.click(), 50);
+        fileRef.current?.click();
       }}
       onEnd={(info) => {
         setCall(null);
@@ -2928,7 +2979,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
                     <button
                       type="button"
                       className="attach-menu-item"
-                      onClick={() => { setAttachMenuOpen(false); photoRef.current?.click(); }}
+                      onClick={() => { photoRef.current?.click(); setAttachMenuOpen(false); }}
                     >
                       <Icon d={ICONS.photo} size={20} className="" />
                       <span>{t.attachPhoto || "Photo or Video"}</span>
@@ -2936,7 +2987,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
                     <button
                       type="button"
                       className="attach-menu-item"
-                      onClick={() => { setAttachMenuOpen(false); fileRef.current?.click(); }}
+                      onClick={() => { fileRef.current?.click(); setAttachMenuOpen(false); }}
                     >
                       <Icon d={ICONS.fileDoc} size={20} className="" />
                       <span>{t.attachFile || "File"}</span>

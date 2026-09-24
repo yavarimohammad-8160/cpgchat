@@ -2061,13 +2061,22 @@ async function storeConversationFile(req, res, cid) {
   ).run(req.user.id, storedName, req.file.mimetype, req.file.size, "pending");
   const fileId = Number(fileInfo.lastInsertRowid);
   const ghPath = githubPathFor(fileId, storedName);
+  console.log("storeConversationFile start", {
+    cid,
+    fileId,
+    size: req.file.size,
+    mime: req.file.mimetype,
+    name: storedName,
+    githubPath: ghPath
+  });
   try {
     await putGithubFile(ghPath, req.file.buffer);
     db.prepare("UPDATE files SET path = ?, github_path = ? WHERE id = ?").run(ghPath, ghPath, fileId);
+    console.log("storeConversationFile ok", { fileId, size: req.file.size, githubPath: ghPath });
   } catch (err) {
     db.prepare("DELETE FROM files WHERE id = ?").run(fileId);
     const code = err?.code === "files_storage_unconfigured" ? 503 : err?.code === "LIMIT_FILE_SIZE" ? 413 : 502;
-    console.error("github upload", err?.status || "", err?.message || err);
+    console.error("storeConversationFile fail", { fileId, githubPath: ghPath, size: req.file.size, status: err?.status || "", message: err?.message || err });
     if (!res.headersSent) {
       res.status(code).json({
         error: code === 413 ? "file_too_large" : code === 503 ? "files_storage_unconfigured" : "upload_failed",
