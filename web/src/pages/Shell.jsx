@@ -314,6 +314,18 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   const typingStopRef = useRef(null);
   const fileRef = useRef(null);
   const photoRef = useRef(null);
+  function preferDirectAttach() {
+    if (typeof window === "undefined") return false;
+    try {
+      if (window.matchMedia("(pointer: coarse)").matches) return true;
+      if (window.matchMedia("(max-width: 800px)").matches && "ontouchstart" in window) return true;
+    } catch { /* */ }
+    return false;
+  }
+  function openNativePicker(ref) {
+    // Sync click in the same user-gesture turn — required on iOS/Android WebView.
+    try { ref?.current?.click(); } catch { /* */ }
+  }
   const msgsRef = useRef(null);
   const inputRef = useRef(null);
   const callRef = useRef(null);
@@ -2037,7 +2049,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       turnReady={turnReady}
       onSendFile={() => {
         setView("chats");
-        fileRef.current?.click();
+        openNativePicker(fileRef);
       }}
       onEnd={(info) => {
         setCall(null);
@@ -2767,7 +2779,9 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
                   >{t.clearSearch}</button>
                 </div>
               ) : null}
-              {flash ? <div className="banner error">{flash}</div> : null}
+              {flash ? (
+                <div className={`banner ${flash === (t.uploadingFiles || "در حال ارسال…") || flash === (t.connectingServer || "در حال اتصال به سرور…") ? "success" : "error"}`}>{flash}</div>
+              ) : null}
               <div className="msgs" ref={msgsRef}>
                 {messages.length === 0 ? (
                   <div className="empty">{t.emptyRoom}</div>
@@ -2976,30 +2990,46 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
                 ) : null}
                 {attachMenuOpen ? (
                   <div className="attach-menu" onClick={(e) => e.stopPropagation()}>
-                    <button
-                      type="button"
+                    <label
+                      htmlFor="composer-photo-input"
                       className="attach-menu-item"
-                      onClick={() => { photoRef.current?.click(); setAttachMenuOpen(false); }}
+                      onClick={() => {
+                        // htmlFor opens picker; explicit sync click first for WebViews that ignore label alone.
+                        openNativePicker(photoRef);
+                        setAttachMenuOpen(false);
+                      }}
                     >
                       <Icon d={ICONS.photo} size={20} className="" />
                       <span>{t.attachPhoto || "Photo or Video"}</span>
-                    </button>
-                    <button
-                      type="button"
+                    </label>
+                    <label
+                      htmlFor="composer-file-input"
                       className="attach-menu-item"
-                      onClick={() => { fileRef.current?.click(); setAttachMenuOpen(false); }}
+                      onClick={() => {
+                        openNativePicker(fileRef);
+                        setAttachMenuOpen(false);
+                      }}
                     >
                       <Icon d={ICONS.fileDoc} size={20} className="" />
                       <span>{t.attachFile || "File"}</span>
-                    </button>
+                    </label>
                   </div>
                 ) : null}
                 <form
                   className="composer-row"
                   onSubmit={(e) => { e.preventDefault(); send(); }}
                 >
-                  <input ref={photoRef} className="file-native" type="file" accept="image/*,video/*" multiple onChange={sendFile} />
                   <input
+                    id="composer-photo-input"
+                    ref={photoRef}
+                    className="file-native"
+                    type="file"
+                    accept="image/*,video/*"
+                    multiple
+                    onChange={sendFile}
+                  />
+                  <input
+                    id="composer-file-input"
                     ref={fileRef}
                     className="file-native"
                     type="file"
@@ -3008,18 +3038,36 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
                     onChange={sendFile}
                   />
                   <div className="composer">
-                    <button
-                      type="button"
-                      className={`attach ${attachMenuOpen ? "on" : ""}`}
-                      title={t.attach}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setAttachMenuOpen((v) => !v);
-                        setEmojiOpen(false);
-                      }}
-                    >
-                      <Icon d={ICONS.attach} size={22} className="" />
-                    </button>
+                    {preferDirectAttach() ? (
+                      <label
+                        htmlFor="composer-file-input"
+                        className="attach"
+                        title={t.attach}
+                        aria-label={t.attach}
+                        onClick={(e) => {
+                          // One-tap on mobile: label htmlFor + sync click (no submenu).
+                          e.stopPropagation();
+                          setEmojiOpen(false);
+                          setAttachMenuOpen(false);
+                          openNativePicker(fileRef);
+                        }}
+                      >
+                        <Icon d={ICONS.attach} size={22} className="" />
+                      </label>
+                    ) : (
+                      <button
+                        type="button"
+                        className={`attach ${attachMenuOpen ? "on" : ""}`}
+                        title={t.attach}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setAttachMenuOpen((v) => !v);
+                          setEmojiOpen(false);
+                        }}
+                      >
+                        <Icon d={ICONS.attach} size={22} className="" />
+                      </button>
+                    )}
                     <textarea
                       ref={inputRef}
                       className="composer-input"
