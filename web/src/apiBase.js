@@ -66,7 +66,7 @@ export function apiUrl(path) {
   return `${getApiBase()}${p}`;
 }
 
-/** Same path on the Render host. Used for uploads and when a proxied body comes back empty. */
+/** Same path on the Render host. Fallback when same-origin proxy fails (e.g. MCI). */
 export function directApiUrl(path) {
   if (path == null || path === "") return path;
   const raw = String(path);
@@ -75,13 +75,17 @@ export function directApiUrl(path) {
   return `${DIRECT_API}${p}`;
 }
 
-/** File, photo, avatar and voice uploads. Local dev stays on the Vite proxy; production hits Render directly. */
+/**
+ * File, photo, avatar and voice uploads/downloads.
+ * On chat.cpg-pars.ir / *.pages.dev use same-origin so the Pages worker
+ * proxies to Render (many Iranian ISPs block Render IPs). Local Vite
+ * stays relative. Callers may still retry via directApiUrl on network error.
+ */
 export function uploadUrl(path) {
-  if (isLocalDevHost(hostname)) return apiUrl(path);
-  return directApiUrl(path);
+  return apiUrl(path);
 }
 
-/** Chat file bytes (upload and download) go to the API host, not the Pages proxy. */
+/** Chat file bytes — same base as uploadUrl (Cloudflare proxy in production). */
 export function fileApiUrl(path) {
   return uploadUrl(path);
 }
