@@ -1737,12 +1737,45 @@ p.error { color: #b42318; font-size: 13px; }
   background: var(--bg);
 }
 .panel-view-head {
-  padding: 16px 18px 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  min-height: 56px;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 5;
   border-bottom: 1px solid var(--line);
   background: var(--panel);
 }
-.panel-view-head h2 { margin: 0; font-size: 18px; color: var(--navy); }
+.panel-view-head h2 { margin: 0; font-size: 18px; color: var(--navy); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Back button: first flex child → right edge in RTL, left edge in LTR. Always visible. */
+.panel-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  width: auto;
+  min-height: 44px;
+  margin: 0;
+  padding-block: 0;
+  padding-inline: 8px 14px;
+  border: 0;
+  border-radius: 22px;
+  background: #eaf2f6;
+  color: var(--navy);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+}
+.panel-back:hover { background: #dde9ef; }
+.panel-back:focus-visible { outline: 2px solid var(--tg-blue); outline-offset: 2px; }
+/* ICONS.back is a left chevron; point it right in RTL. */
+[dir="rtl"] .back-icon { transform: scaleX(-1); }
 .panel-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: auto;
   padding: 8px 10px 24px;
   display: flex;

@@ -743,6 +743,111 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     if (!isAdmin && view === "admin") setView("chats");
   }, [isAdmin, view]);
 
+  // ——— Back navigation: Android hardware/gesture back, iOS/browser swipe-back, Escape ———
+  // While any "deeper" layer is open (settings/files/calls/admin panel, an open chat on a
+  // phone, the drawer, a modal) we own exactly one extra history entry. A back gesture pops
+  // it and we close the top layer instead of letting the PWA exit.
+  const [isNarrow, setIsNarrow] = useState(() => {
+    try { return window.matchMedia("(max-width: 767px)").matches; } catch { return false; }
+  });
+  useEffect(() => {
+    let mq;
+    try { mq = window.matchMedia("(max-width: 767px)"); } catch { return undefined; }
+    const onChange = () => setIsNarrow(mq.matches);
+    if (mq.addEventListener) mq.addEventListener("change", onChange);
+    else if (mq.addListener) mq.addListener(onChange);
+    return () => {
+      if (mq.removeEventListener) mq.removeEventListener("change", onChange);
+      else if (mq.removeListener) mq.removeListener(onChange);
+    };
+  }, []);
+
+  const layerOpen = !!(profileUserId || newChat || forwardMsg || menuOpen || headerMenu || ctxMenu);
+  const wantsBackEntry = view !== "chats" || (isNarrow && !mobileList) || layerOpen;
+  const histOwnedRef = useRef(false);
+  const histSkipPopRef = useRef(false);
+  const histSkipTimerRef = useRef(0);
+  const [histTick, setHistTick] = useState(0);
+  const backStepRef = useRef(() => false);
+
+  /** Leave settings/files/calls/admin and return to the chat list (desktop keeps the open chat). */
+  function backToChats() {
+    setView("chats");
+    setMenuOpen(false);
+    setHeaderMenu(false);
+    setMobileList(true);
+  }
+
+  backStepRef.current = () => {
+    if (ctxMenu) { setCtxMenu(null); return true; }
+    if (headerMenu) { setHeaderMenu(false); return true; }
+    if (forwardMsg) { setForwardMsg(null); setForwardTargets(new Set()); return true; }
+    if (profileUserId) { setProfileUserId(null); setProfileSeed(null); return true; }
+    if (newChat) { setNewChat(false); return true; }
+    if (menuOpen) { setMenuOpen(false); return true; }
+    if (view !== "chats") { backToChats(); return true; }
+    if (!mobileList) { setMobileList(true); return true; }
+    return false;
+  };
+
+  useEffect(() => {
+    if (histSkipPopRef.current) return; // our own history.back() is still in flight
+    if (wantsBackEntry && !histOwnedRef.current) {
+      try {
+        const st = window.history.state && typeof window.history.state === "object" ? window.history.state : {};
+        window.history.pushState({ ...st, cpgBack: true }, "");
+        histOwnedRef.current = true;
+      } catch { /* history unavailable */ }
+    } else if (!wantsBackEntry && histOwnedRef.current) {
+      // Layer closed from the UI (back button, tap): drop our entry so the next
+      // hardware back behaves normally.
+      histOwnedRef.current = false;
+      histSkipPopRef.current = true;
+      clearTimeout(histSkipTimerRef.current);
+      histSkipTimerRef.current = window.setTimeout(() => {
+        if (histSkipPopRef.current) {
+          histSkipPopRef.current = false;
+          setHistTick((n) => n + 1);
+        }
+      }, 1200);
+      try { window.history.back(); } catch { histSkipPopRef.current = false; }
+    }
+  }, [wantsBackEntry, histTick]);
+
+  useEffect(() => {
+    function onPop() {
+      if (histSkipPopRef.current) {
+        histSkipPopRef.current = false;
+        clearTimeout(histSkipTimerRef.current);
+        setHistTick((n) => n + 1);
+        return;
+      }
+      if (!histOwnedRef.current) return;
+      histOwnedRef.current = false;
+      try { backStepRef.current?.(); } catch { /* */ }
+      setHistTick((n) => n + 1); // re-push if a deeper layer is still open
+    }
+    window.addEventListener("popstate", onPop);
+    return () => {
+      window.removeEventListener("popstate", onPop);
+      clearTimeout(histSkipTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (view === "chats") return undefined;
+    function onKey(e) {
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing) return;
+      if (profileUserId || newChat || forwardMsg || ctxMenu || headerMenu) return; // they close themselves
+      if (menuOpen) { setMenuOpen(false); return; }
+      const el = document.activeElement;
+      if (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) { el.blur(); return; }
+      backToChats();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [view, profileUserId, newChat, forwardMsg, ctxMenu, headerMenu, menuOpen]);
+
   useEffect(() => {
     function closeFloatingUi(e) {
       const tEl = e.target;
@@ -2619,7 +2724,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
           {listPane}
           <section className="thread">
             <div className="thread-stage" style={{ background: "var(--bg)", backgroundImage: "none" }}>
-              <Admin t={t} token={token} me={user} onBack={() => { setView("chats"); setMobileList(true); }} />
+              <Admin t={t} token={token} me={user} onBack={backToChats} />
             </div>
           </section>
           {overlay}{profileModal}
@@ -2641,6 +2746,10 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
           <section className="thread">
             <div className="panel-view">
               <header className="panel-view-head">
+                <button type="button" className="panel-back" onClick={backToChats} title={t.backToChat} aria-label={t.backToChat}>
+                  <Icon d={ICONS.back} size={20} className="back-icon" />
+                  <span>{t.goBack || "بازگشت"}</span>
+                </button>
                 <h2>{view === "calls" ? t.calls : view === "files" ? t.files : t.settings}</h2>
               </header>
               {view === "files" ? (
@@ -2893,7 +3002,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
               ) : null}
               <header className="thread-head">
                 <button type="button" className="ghost back" onClick={() => setMobileList(true)} title={t.back}>
-                  <Icon d={ICONS.back} size={20} className="" />
+                  <Icon d={ICONS.back} size={20} className="back-icon" />
                 </button>
                 <div className="thread-who">
                   {isSavedConv(current) ? (
