@@ -4,38 +4,35 @@ Render free dynos sleep after ~15 minutes idle. Cold starts cause browser
 `Failed to fetch` and the Persian UI string
 «سرویس API در دسترس نیست…».
 
-## Active method: GitHub Actions (primary)
+## Active method: Cloudflare Worker `cpg-keepalive` (cron-only)
 
 | | |
 |---|---|
-| **Workflow** | `.github/workflows/keepalive.yml` |
-| **Schedule** | `*/5 * * * *` (UTC) |
-| **Targets** | `https://chat-api.cpg-pars.ir/api/health`, `https://meet-api.cpg-pars.ir/api/health` |
+| **Script** | `keepalive/worker.js` (config: `keepalive/wrangler.toml`, `workers_dev = false`) |
+| **Cron (UTC)** | `*/10 3-14 * * SAT,SUN,MON,TUE,WED` and `*/10 3-10 * * THU` |
+| **Effective window** | every 10 min, Sat–Wed 07:00–17:50, Thu 07:00–13:50 Tehran (Fri off); `inOfficeHours()` guard trims cron edges |
+| **Targets** | `chat-api.cpg-pars.ir/api/health`, `meet-api.cpg-pars.ir/api/health`, falling back to `cpgchat-server` / `cpgmeet-server.onrender.com` |
 
-Manual run: Actions → keepalive → Run workflow.
+Budget: ~11.1 h/day Sat–Wed + ~7.1 h Thu per service ≈ 543 instance-hours/month
+for both services (Render free limit 750/month per workspace).
 
-## Preferred durable method: Cloudflare Worker `cpg-keepalive`
-
-Script: `keepalive/worker.js` (cron `*/5 * * * *`).
-
-Requires a Cloudflare API token with **Workers Scripts:Edit** (+ Schedules).
-The D1/Pages token in `cf.env` may only have read/D1 — deploy with a
-Workers-capable token:
+Deploy (token needs Account › Workers Scripts › Edit):
 
 ```bash
 ACCOUNT=3e0697292f46d823720bd98cc1070005
-curl -X PUT "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/workers/scripts/cpg-keepalive" \
-  -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-  -F 'metadata={"main_module":"worker.js","compatibility_date":"2024-11-01"};type=application/json' \
+B="https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/workers/scripts/cpg-keepalive"
+curl -X PUT "$B" -H "Authorization: Bearer $CLOUDFLARE_WORKERS_TOKEN" \
+  -F 'metadata={"main_module":"worker.js","compatibility_date":"2024-11-01","observability":{"enabled":true}};type=application/json' \
   -F "worker.js=@keepalive/worker.js;type=application/javascript+module"
-
-curl -X PUT "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/workers/scripts/cpg-keepalive/schedules" \
-  -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+curl -X PUT "$B/schedules" -H "Authorization: Bearer $CLOUDFLARE_WORKERS_TOKEN" \
   -H "Content-Type: application/json" \
-  --data '[{"cron":"*/5 * * * *"}]'
+  --data '[{"cron":"*/10 3-14 * * SAT,SUN,MON,TUE,WED"},{"cron":"*/10 3-10 * * THU"}]'
 ```
 
-Worker name: **`cpg-keepalive`**.
+## Manual fallback: GitHub Actions
+
+`.github/workflows/keepalive.yml` is now `workflow_dispatch` only (no schedule).
+Manual run: Actions → keepalive → Run workflow.
 
 ## Client-side resilience (also required)
 

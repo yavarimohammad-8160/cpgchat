@@ -1,0 +1,12 @@
+name = "cpg-keepalive"
+main = "worker.js"
+compatibility_date = "2024-11-01"
+account_id = "3e0697292f46d823720bd98cc1070005"
+workers_dev = false
+
+[triggers]
+# UTC. Tehran = UTC+3:30. worker.js trims to exact office hours.
+crons = ["*/10 3-14 * * SAT,SUN,MON,TUE,WED", "*/10 3-10 * * THU"]
+
+[observability]
+enabled = true
