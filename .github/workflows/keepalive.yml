@@ -1,10 +1,10 @@
-# Keep Render free-tier CPGChat + CPGMeet APIs warm (cold start prevention).
-# Runs every 5 minutes via GitHub Actions (UTC).
+# Manual keep-alive / wake-up for Render free-tier CPGChat + CPGMeet APIs.
+# The scheduled keep-alive now runs as the Cloudflare Worker cron `cpg-keepalive`
+# (keepalive/worker.js) during Tehran office hours only, to save Render
+# free instance-hours. This workflow is manual-only (workflow_dispatch).
 name: keepalive
 
 on:
-  schedule:
-    - cron: "*/5 * * * *"
   workflow_dispatch: {}
 
 concurrency:
