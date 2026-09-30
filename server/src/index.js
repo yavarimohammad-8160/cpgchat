@@ -2044,7 +2044,7 @@ app.post("/api/conversations/:id/files", authMiddleware, (req, res) => {
   upload.single("file")(req, res, (err) => {
     if (err) {
       if (err.code === "LIMIT_FILE_SIZE") {
-        return res.status(413).json({ error: "file_too_large", message: "File exceeds 25 MB limit" });
+        return res.status(413).json({ error: "file_too_large", message: "File exceeds 50 MB limit" });
       }
       if (err.message === "file_type_not_allowed" || err.code === "file_type_not_allowed") {
         return res.status(400).json({
@@ -2092,7 +2092,7 @@ async function storeConversationFile(req, res, cid) {
     if (!res.headersSent) {
       res.status(code).json({
         error: code === 413 ? "file_too_large" : code === 503 ? "files_storage_unconfigured" : "upload_failed",
-        message: code === 413 ? "File exceeds 25 MB limit" : "Could not store file"
+        message: code === 413 ? "File exceeds 50 MB limit" : "Could not store file"
       });
     }
     return;

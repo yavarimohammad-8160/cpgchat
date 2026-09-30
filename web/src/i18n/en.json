@@ -165,7 +165,7 @@
   "maxUpload": "Max upload size",
   "maxUploadHint": "Up to 50 MB per file — photos, video, voice, PDF, Office, ZIP.",
   "fileTypeInvalid": "File type not allowed. Use PDF, Word, Excel, PowerPoint, images, audio, video, or ZIP.",
-  "fileTooLarge": "File is too large (max 25 MB).",
+  "fileTooLarge": "File is too large (max 50 MB).",
   "callNoTurn": "No TURN server is configured; calls behind NAT may drop.",
   "callNetworkCut": "Network connection lost",
   "dropFilesHere": "Drop files here",

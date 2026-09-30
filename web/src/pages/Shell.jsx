@@ -1488,7 +1488,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     }
   }
 
-  const FILE_MAX_BYTES = 25 * 1024 * 1024;
+  const FILE_MAX_BYTES = 50 * 1024 * 1024;
   const ALLOWED_FILE_EXT = new Set([
     ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
     ".zip", ".rar", ".7z",

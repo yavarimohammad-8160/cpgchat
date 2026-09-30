@@ -6,7 +6,7 @@ import path from "node:path";
 
 const API = "https://api.github.com";
 const CONTENTS_MAX = 1024 * 1024;
-export const FILE_MAX_BYTES = 25 * 1024 * 1024;
+export const FILE_MAX_BYTES = 50 * 1024 * 1024;
 
 function cfg() {
   return {
