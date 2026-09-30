@@ -307,5 +307,9 @@
   "goBack": "Back",
   "saveToDevice": "Save to device",
   "downloading": "Downloading…",
+  "saveCancelled": "Save cancelled",
+  "downloadTimedOut": "Download timed out. Check your connection.",
+  "fileMissing": "File not found",
+  "fileTooLarge": "File is too large",
   "filesSent": "File sent"
 }

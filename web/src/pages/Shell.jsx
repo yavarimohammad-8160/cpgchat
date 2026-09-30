@@ -14,7 +14,7 @@ import { apiUrl, directApiUrl, uploadUrl, fileApiUrl, isSpaHtmlResponse } from "
 import { apiFetch, wakeApi } from "../apiFetch.js";
 import { prefetchUsers } from "../usersCache.js";
 import { subscribePush, unsubscribePush } from "../pushClient.js";
-import { saveBlob } from "../saveFile.js";
+import { saveBlob, saveResultFlash, mapDownloadError } from "../saveFile.js";
 import { compressFilesForUpload } from "../compressImage.js";
 
 function Icon({ d, size = 22, className = "nav-icon" }) {
@@ -371,13 +371,17 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
         t.copied, t.fileSaved, t.savedToSaved, t.filesSent, t.profileSaved,
         uploading, connecting
       ].filter(Boolean);
-      if (successHints.some((h) => textMsg === h || textMsg.startsWith(h))) {
+      const infoHints = [t.saveCancelled, t.downloading].filter(Boolean);
+      if (infoHints.some((h) => textMsg === h || textMsg.startsWith(h))) {
+        kind = "info";
+        ms = 2500;
+      } else if (successHints.some((h) => textMsg === h || textMsg.startsWith(h))) {
         kind = "success";
       }
       if (textMsg.startsWith(uploading) || textMsg === connecting) {
         ms = 0; // cleared when upload/connect finishes
-      } else if (kind === "success") {
-        ms = 2500;
+      } else if (kind === "success" || kind === "info") {
+        if (ms === 4500) ms = 2500;
       }
     }
     setFlashKind(kind);
@@ -1958,14 +1962,16 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       setFlash(t.downloading || "در حال دانلود…", { kind: "info", ms: 0 });
       const res = await fetch(fileApiUrl(`/api/files/${f.id}`), { headers: { Authorization: `Bearer ${token}` } });
       if (!res.ok) {
-        setFlash(`${t.serverDown} (${res.status})`, { kind: "error", ms: 4500 });
-        return;
+        const err = new Error(`http_${res.status}`);
+        err.status = res.status;
+        throw err;
       }
       const blob = await res.blob();
-      const ok = await saveBlob(blob, f.name || "file", f.mime || blob.type);
-      setFlash(ok ? (t.fileSaved || "فایل ذخیره شد") : (t.errorGeneric || "خطا"), { kind: ok ? "success" : "error", ms: 2500 });
+      const status = await saveBlob(blob, f.name || "file", f.mime || blob.type);
+      const flash = saveResultFlash(status, t);
+      setFlash(flash.msg, { kind: flash.kind, ms: flash.kind === "error" ? 4500 : 2500 });
     } catch (err) {
-      setFlash(err?.message || t.downloadFailed || t.errorGeneric, { kind: "error", ms: 4500 });
+      setFlash(mapDownloadError(err, t), { kind: "error", ms: 4500 });
     }
   }
 
@@ -1977,12 +1983,17 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       const res = await fetch(fileApiUrl(`/api/files/${m.file_id}`), {
         headers: { Authorization: `Bearer ${token}` }
       });
-      if (!res.ok) throw new Error(`http_${res.status}`);
+      if (!res.ok) {
+        const err = new Error(`http_${res.status}`);
+        err.status = res.status;
+        throw err;
+      }
       const blob = await res.blob();
-      const ok = await saveBlob(blob, m.file_name || "file", m.file_mime || blob.type);
-      setFlash(ok ? (t.fileSaved || "فایل ذخیره شد") : (t.errorGeneric || "خطا"), { kind: ok ? "success" : "error", ms: 2500 });
+      const status = await saveBlob(blob, m.file_name || "file", m.file_mime || blob.type);
+      const flash = saveResultFlash(status, t);
+      setFlash(flash.msg, { kind: flash.kind, ms: flash.kind === "error" ? 4500 : 2500 });
     } catch (err) {
-      setFlash(err?.message || t.downloadFailed || t.errorGeneric, { kind: "error", ms: 4500 });
+      setFlash(mapDownloadError(err, t), { kind: "error", ms: 4500 });
     }
   }
 
@@ -2263,15 +2274,14 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
           }
         }
         if (wrote) {
-          setFlash(t.copied || "کپی شد");
+          setFlash(t.copied || "کپی شد", { kind: "success", ms: 2500 });
         } else {
-          const ok = await saveBlob(typed, name, mime);
-          setFlash(ok ? (t.fileSaved || t.copied || "ذخیره شد") : (t.errorGeneric || "خطا"));
+          const status = await saveBlob(typed, name, mime);
+          const flash = saveResultFlash(status, t);
+          setFlash(flash.msg, { kind: flash.kind, ms: flash.kind === "error" ? 3500 : 2500 });
         }
-        setTimeout(() => setFlash(""), 2500);
       } catch (err) {
-        setFlash(err?.message || t.errorGeneric);
-        setTimeout(() => setFlash(""), 3500);
+        setFlash(mapDownloadError(err, t), { kind: "error", ms: 3500 });
       }
       return;
     }

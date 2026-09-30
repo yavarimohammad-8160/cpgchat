@@ -22,6 +22,14 @@ function isMobileLike() {
   return false;
 }
 
+function isUserAbort(err) {
+  if (!err) return false;
+  if (err.name === "AbortError") return true;
+  // Some WebKit / Chromium builds use NotAllowedError or a Persian/localized message.
+  const msg = String(err.message || "").toLowerCase();
+  return msg.includes("abort") || msg.includes("cancel") || msg.includes("dismiss");
+}
+
 function triggerAnchorDownload(blob, name) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -46,7 +54,7 @@ async function tryShare(file) {
     await navigator.share({ files: [file], title: file.name });
     return "shared";
   } catch (err) {
-    if (err && err.name === "AbortError") return "aborted";
+    if (isUserAbort(err)) return "aborted";
     return "failed";
   }
 }
@@ -54,18 +62,23 @@ async function tryShare(file) {
 async function trySavePicker(blob, name, mime) {
   if (typeof window.showSaveFilePicker !== "function") return "unsupported";
   try {
+    const ext = "." + (String(name).split(".").pop() || "bin").replace(/^\./, "");
+    const accept = {};
+    if (mime && mime !== "application/octet-stream") {
+      accept[mime] = [ext];
+    } else {
+      accept["application/octet-stream"] = [ext];
+    }
     const handle = await window.showSaveFilePicker({
       suggestedName: name,
-      types: mime
-        ? [{ description: "File", accept: { [mime]: ["." + (name.split(".").pop() || "bin")] } }]
-        : undefined
+      types: [{ description: "File", accept }]
     });
     const writable = await handle.createWritable();
     await writable.write(blob);
     await writable.close();
     return "saved";
   } catch (err) {
-    if (err && err.name === "AbortError") return "aborted";
+    if (isUserAbort(err)) return "aborted";
     return "failed";
   }
 }
@@ -75,47 +88,99 @@ async function trySavePicker(blob, name, mime) {
  * Desktop: Save As picker when available, else <a download>.
  * Phones: Web Share (Save to Files / Downloads), then anchor download,
  * then iOS open-in-new-tab so the user can share/save manually.
- * @returns {Promise<boolean>} true if a save/share path was started (or completed)
+ *
+ * @returns {Promise<"saved"|"cancelled"|"failed">}
+ *   saved     — save/share/download was completed or started
+ *   cancelled — user dismissed Save As / share (no further action taken)
+ *   failed    — no save path could be started
  */
 export async function saveBlob(blob, filename, mime) {
   const name = safeName(filename);
   const type = mime || blob.type || "application/octet-stream";
   const typed = blob.type ? blob : new Blob([blob], { type });
-  const file = new File([typed], name, { type });
+  let file;
+  try {
+    file = new File([typed], name, { type });
+  } catch {
+    file = typed;
+  }
   const mobile = isMobileLike();
   const ios = isIosLike();
 
-  // Desktop Chrome/Edge: real "Save As".
+  // Desktop Chrome/Edge: real "Save As". Cancel → fall through to <a download>
+  // so dismissing the picker still gets a normal browser download (not an error).
   if (!mobile) {
     const picker = await trySavePicker(typed, name, type);
-    if (picker === "saved") return true;
-    if (picker === "aborted") return false;
+    if (picker === "saved") return "saved";
   }
 
   // Phones first: share sheet → "Save to Files" / Downloads / Drive.
-  if (mobile) {
+  if (mobile && file instanceof File) {
     const shared = await tryShare(file);
-    if (shared === "shared") return true;
-    if (shared === "aborted") return false;
+    if (shared === "shared") return "saved";
+    // User dismissed the sheet — do not treat as a hard error; try anchor next
+    // on Android. On iOS <a download> is a no-op, so cancelled is honest if
+    // the later share fallback is also dismissed.
+    if (shared === "aborted" && !ios) {
+      // Android: fall through to anchor download.
+    } else if (shared === "aborted" && ios) {
+      // Still try open-in-tab + one more share below; mark cancelled only if those fail.
+    }
   }
 
   // Classic download attribute (works on desktop + most Android browsers).
-  const url = triggerAnchorDownload(typed, name);
+  let url;
+  try {
+    url = triggerAnchorDownload(typed, name);
+  } catch {
+    return "failed";
+  }
 
   // iOS Safari/PWA ignores <a download> for blobs — open so user can share/save.
   if (ios) {
     try {
-      const opened = window.open(url, "_blank", "noopener");
-      if (!opened) {
-        // Popup blocked in standalone PWA: navigate top-level as last resort is too destructive;
-        // leave the object URL and rely on the (no-op) download click above.
-      }
+      window.open(url, "_blank", "noopener");
     } catch { /* */ }
-    // One more share attempt if the first was unsupported (older WebKit).
-    const again = await tryShare(file);
-    if (again === "shared") return true;
-    if (again === "aborted") return false;
+    if (file instanceof File) {
+      const again = await tryShare(file);
+      if (again === "shared") return "saved";
+      if (again === "aborted") return "cancelled";
+    }
+    // Tab open counts as a started save path even if share was dismissed earlier.
+    return "saved";
   }
 
-  return true;
+  return "saved";
+}
+
+/** Map saveBlob() result to flash text + kind for Shell / FileCard. */
+export function saveResultFlash(status, t = {}) {
+  if (status === "saved") {
+    return { msg: t.fileSaved || "فایل ذخیره شد", kind: "success" };
+  }
+  if (status === "cancelled") {
+    return { msg: t.saveCancelled || "ذخیره لغو شد", kind: "info" };
+  }
+  return { msg: t.downloadFailed || "دانلود فایل ناموفق بود", kind: "error" };
+}
+
+/** Map fetch/download errors to Persian UI copy (never raw http_NNN / errorGeneric). */
+export function mapDownloadError(err, t = {}) {
+  if (!err) return t.downloadFailed || "دانلود فایل ناموفق بود";
+  if (err.name === "AbortError" || isUserAbort(err)) {
+    return t.downloadTimedOut || t.downloadFailed || "دانلود فایل ناموفق بود";
+  }
+  const status = Number(err.status) || Number(String(err.message || "").replace(/^http_/, "")) || 0;
+  if (status === 401 || status === 403) return t.forbidden || t.downloadFailed || "دسترسی ندارید";
+  if (status === 404) return t.fileMissing || t.notFound || t.downloadFailed || "فایل یافت نشد";
+  if (status === 413) return t.fileTooLarge || t.downloadFailed || "حجم فایل زیاد است";
+  if (status === 502 || status === 503 || status === 504) {
+    return t.serverDown || t.downloadFailed || "سرویس در دسترس نیست";
+  }
+  if (status >= 400) return `${t.downloadFailed || "دانلود فایل ناموفق بود"} (${status})`;
+  const msg = String(err.message || "");
+  if (/failed to fetch|networkerror|load failed|network/i.test(msg)) {
+    return t.serverDown || t.downloadFailed || "سرویس در دسترس نیست";
+  }
+  return t.downloadFailed || "دانلود فایل ناموفق بود";
 }

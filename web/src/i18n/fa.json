@@ -307,5 +307,9 @@
   "goBack": "بازگشت",
   "saveToDevice": "ذخیره در دستگاه",
   "downloading": "در حال دانلود…",
+  "saveCancelled": "ذخیره لغو شد",
+  "downloadTimedOut": "دانلود طولانی شد. اتصال را بررسی کنید.",
+  "fileMissing": "فایل یافت نشد",
+  "fileTooLarge": "حجم فایل بیش از حد مجاز است",
   "filesSent": "فایل ارسال شد"
 }

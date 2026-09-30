@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { fileApiUrl } from "./apiBase.js";
-import { saveBlob } from "./saveFile.js";
+import { saveBlob, saveResultFlash, mapDownloadError } from "./saveFile.js";
 
 const LABELS = {
   pdf: "PDF",
@@ -13,7 +13,7 @@ const LABELS = {
   file: "FILE"
 };
 
-const BLOB_TIMEOUT_MS = 45000;
+const BLOB_TIMEOUT_MS = 180000; // 50MB on slow links
 
 export function formatBytes(n) {
   const b = Number(n) || 0;
@@ -337,14 +337,20 @@ export default function FileCard({ message: m, token, t, onPlayed }) {
     try {
       const blob = await fetchFileBlob(m.file_id, token, ac.signal);
       clearTimeout(timer);
-      const ok = await saveBlob(blob, name, m.file_mime || blob.type);
-      if (ok) {
+      const status = await saveBlob(blob, name, m.file_mime || blob.type);
+      const flash = saveResultFlash(status, t);
+      if (status === "saved") {
         setDlOk(true);
         setTimeout(() => setDlOk(false), 2500);
+      } else if (status === "cancelled") {
+        // Soft — user dismissed share/picker; do not show errorGeneric.
+        setDlErr("");
+      } else {
+        setDlErr(flash.msg);
       }
-    } catch {
+    } catch (err) {
       clearTimeout(timer);
-      setDlErr(t?.downloadFailed || "دریافت فایل ناموفق بود");
+      setDlErr(mapDownloadError(err, t));
     } finally {
       setDlBusy(false);
     }
