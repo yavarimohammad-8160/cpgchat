@@ -89,7 +89,7 @@
   "groupNeedsMembers": "دست‌کم یک عضو برای گروه انتخاب کنید.",
   "memberCount": "{n} عضو",
   "selectedCount": "{n} نفر انتخاب شده",
-  "download": "دریافت",
+  "download": "دانلود",
   "deleteUser": "حذف",
   "deleteConfirm": "این کاربر حذف شود؟",
   "confirm": "تأیید",
@@ -297,12 +297,15 @@
   "openingChat": "در حال باز شدن…",
   "openChatFirst": "ابتدا یک گفتگو را باز کنید",
   "uploadTimedOut": "ارسال فایل طولانی شد. اتصال را بررسی کنید و دوباره بفرستید.",
-  "downloadFailed": "دریافت فایل ناموفق بود",
+  "downloadFailed": "دانلود فایل ناموفق بود",
   "copied": "کپی شد",
   "copyingFile": "در حال کپی فایل…",
   "fileSaved": "فایل ذخیره شد",
   "noFileSelected": "فایلی انتخاب نشد",
   "thisChat": "این گفتگو",
   "more": "بیشتر",
-  "goBack": "بازگشت"
+  "goBack": "بازگشت",
+  "saveToDevice": "ذخیره در دستگاه",
+  "downloading": "در حال دانلود…",
+  "filesSent": "فایل ارسال شد"
 }

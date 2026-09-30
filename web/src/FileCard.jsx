@@ -319,6 +319,8 @@ export default function FileCard({ message: m, token, t, onPlayed }) {
   const size = formatBytes(m.file_size);
   const [lightbox, setLightbox] = useState(null);
   const [dlErr, setDlErr] = useState("");
+  const [dlBusy, setDlBusy] = useState(false);
+  const [dlOk, setDlOk] = useState(false);
   const looksVoice = kind === "audio" && (
     /^voice[-_]/i.test(String(m.file_name || "")) ||
     Number(m.duration_sec) > 0 ||
@@ -326,18 +328,33 @@ export default function FileCard({ message: m, token, t, onPlayed }) {
   );
 
   async function download() {
+    if (dlBusy || !m.file_id || !token) return;
     setDlErr("");
+    setDlOk(false);
+    setDlBusy(true);
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), BLOB_TIMEOUT_MS);
     try {
       const blob = await fetchFileBlob(m.file_id, token, ac.signal);
       clearTimeout(timer);
-      await saveBlob(blob, name, m.file_mime || blob.type);
+      const ok = await saveBlob(blob, name, m.file_mime || blob.type);
+      if (ok) {
+        setDlOk(true);
+        setTimeout(() => setDlOk(false), 2500);
+      }
     } catch {
       clearTimeout(timer);
       setDlErr(t?.downloadFailed || "دریافت فایل ناموفق بود");
+    } finally {
+      setDlBusy(false);
     }
   }
+
+  const dlLabel = dlBusy
+    ? (t?.downloading || "در حال دانلود…")
+    : dlOk
+      ? (t?.fileSaved || "فایل ذخیره شد")
+      : `${size} · ${t?.saveToDevice || t?.download || "دانلود"}`;
 
   if (kind === "audio" && looksVoice) {
     return (
@@ -349,6 +366,10 @@ export default function FileCard({ message: m, token, t, onPlayed }) {
           onPlayed={onPlayed}
           t={t}
         />
+        <button type="button" className="media-dl" onClick={download} disabled={dlBusy}>
+          {dlLabel}
+        </button>
+        {dlErr ? <div className="media-load-fail">{dlErr}</div> : null}
       </div>
     );
   }
@@ -357,7 +378,7 @@ export default function FileCard({ message: m, token, t, onPlayed }) {
     return (
       <div className="media-bubble audio">
         <AudioPlayer fileId={m.file_id} token={token} name={name} onPlayed={onPlayed} t={t} />
-        <button type="button" className="media-dl" onClick={download}>{size} · {t.download}</button>
+        <button type="button" className="media-dl" onClick={download} disabled={dlBusy}>{dlLabel}</button>
         {dlErr ? <div className="media-load-fail">{dlErr}</div> : null}
       </div>
     );
@@ -375,7 +396,7 @@ export default function FileCard({ message: m, token, t, onPlayed }) {
             t={t}
             onExpand={(url) => setLightbox({ url, kind: "video", alt: name })}
           />
-          <button type="button" className="media-dl" onClick={download}>{size} · {t.download}</button>
+          <button type="button" className="media-dl" onClick={download} disabled={dlBusy}>{dlLabel}</button>
           {dlErr ? <div className="media-load-fail">{dlErr}</div> : null}
         </div>
         {lightbox ? (
@@ -396,7 +417,7 @@ export default function FileCard({ message: m, token, t, onPlayed }) {
             t={t}
             onExpand={(url) => setLightbox({ url, kind: "image", alt: name })}
           />
-          <button type="button" className="media-dl" onClick={download}>{size} · {t.download}</button>
+          <button type="button" className="media-dl" onClick={download} disabled={dlBusy}>{dlLabel}</button>
           {dlErr ? <div className="media-load-fail">{dlErr}</div> : null}
         </div>
         {lightbox ? (
@@ -408,11 +429,11 @@ export default function FileCard({ message: m, token, t, onPlayed }) {
 
   return (
     <div className="file-card-wrap">
-      <button type="button" className={`file-card kind-${kind}`} onClick={download}>
+      <button type="button" className={`file-card kind-${kind}`} onClick={download} disabled={dlBusy}>
         <span className={`file-icon ${kind}`}>{LABELS[kind] || LABELS.file}</span>
         <span className="file-meta">
           <strong>{name}</strong>
-          <small>{size} · {t.download}</small>
+          <small>{dlLabel}</small>
         </span>
       </button>
       {dlErr ? <div className="media-load-fail">{dlErr}</div> : null}

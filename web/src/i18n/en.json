@@ -304,5 +304,8 @@
   "noFileSelected": "No file selected",
   "thisChat": "this chat",
   "more": "More",
-  "goBack": "Back"
+  "goBack": "Back",
+  "saveToDevice": "Save to device",
+  "downloading": "Downloading…",
+  "filesSent": "File sent"
 }

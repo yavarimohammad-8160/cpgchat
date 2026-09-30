@@ -246,7 +246,9 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   const [messages, setMessages] = useState([]);
   const [text, setText] = useState("");
   const [query, setQuery] = useState("");
-  const [flash, setFlash] = useState("");
+  const [flash, setFlashRaw] = useState("");
+  const [flashKind, setFlashKind] = useState("error");
+  const flashTimerRef = useRef(null);
   const [onlineIds, setOnlineIds] = useState(() => new Set());
   const [mobileList, setMobileList] = useState(true);
   const [newChat, setNewChat] = useState(false);
@@ -333,6 +335,59 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     // iOS: prefer native <label htmlFor> only — programmatic click + setState drops the FileList.
     if (isIos()) return;
     try { ref?.current?.click(); } catch { /* */ }
+  }
+
+  function clearFlash() {
+    if (flashTimerRef.current) {
+      clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = null;
+    }
+    setFlashRaw("");
+  }
+
+  /** Transient chat banner. Auto-clears unless ms: 0 (progress). Legacy setFlash(msg) still works. */
+  function setFlash(msg, opts) {
+    const textMsg = msg == null ? "" : String(msg);
+    if (flashTimerRef.current) {
+      clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = null;
+    }
+    if (!textMsg) {
+      setFlashRaw("");
+      return;
+    }
+    let kind = "error";
+    let ms = 4500;
+    if (typeof opts === "string") {
+      kind = opts;
+      ms = kind === "success" || kind === "info" ? 2500 : 4500;
+    } else if (opts && typeof opts === "object") {
+      if (opts.kind) kind = opts.kind;
+      if (opts.ms != null) ms = Number(opts.ms);
+    } else {
+      const uploading = t.uploadingFiles || "در حال ارسال";
+      const connecting = t.connectingServer || "در حال اتصال";
+      const successHints = [
+        t.copied, t.fileSaved, t.savedToSaved, t.filesSent, t.profileSaved,
+        uploading, connecting
+      ].filter(Boolean);
+      if (successHints.some((h) => textMsg === h || textMsg.startsWith(h))) {
+        kind = "success";
+      }
+      if (textMsg.startsWith(uploading) || textMsg === connecting) {
+        ms = 0; // cleared when upload/connect finishes
+      } else if (kind === "success") {
+        ms = 2500;
+      }
+    }
+    setFlashKind(kind);
+    setFlashRaw(textMsg);
+    if (ms > 0) {
+      flashTimerRef.current = setTimeout(() => {
+        setFlashRaw("");
+        flashTimerRef.current = null;
+      }, ms);
+    }
   }
   const msgsRef = useRef(null);
   const inputRef = useRef(null);
@@ -1155,7 +1210,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       if (!cid) return;
       setGcallActive((prev) => ({ ...prev, [cid]: { video: !!p.video, from: p.from, title: p.title || "" } }));
       if (groupCallRef.current || callRef.current) return;
-      setFlash((t.groupCallInvite || "{name} started a group call").replace("{name}", p.name || t.user));
+      setFlash((t.groupCallInvite || "{name} started a group call").replace("{name}", p.name || t.user), { kind: "info", ms: 4000 });
       if (desktopNotifsRef.current && notifPrefsRef.current?.calls !== false && Notification.permission === "granted") {
         try {
           const n = new Notification(t.groupCall || "Group call", {
@@ -1517,8 +1572,11 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
         });
       }
     }
-    if (errors.length) setFlash(errors.join(" · "));
-    else setFlash("");
+    if (errors.length) {
+      setFlash(errors.join(" · "), { kind: "error", ms: 5500 });
+    } else {
+      setFlash(t.filesSent || "فایل ارسال شد", { kind: "success", ms: 2500 });
+    }
   }
 
   async function sendFile(e) {
@@ -1694,9 +1752,9 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
         fields
       });
       await takeSavedMessage(res);
-      setFlash("");
+      setFlash(t.filesSent || "فایل ارسال شد", { kind: "success", ms: 2500 });
     } catch (err) {
-      setFlash(err?.message || t.errorGeneric);
+      setFlash(err?.message || t.errorGeneric, { kind: "error", ms: 5500 });
     } finally {
       setUploadQueue((q) => {
         const i = q.indexOf(filename);
@@ -1896,13 +1954,36 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   }
 
   async function downloadSharedFile(f) {
-    const res = await fetch(fileApiUrl(`/api/files/${f.id}`), { headers: { Authorization: `Bearer ${token}` } });
-    if (!res.ok) {
-      setFlash(`${t.serverDown} (${res.status})`);
-      return;
+    try {
+      setFlash(t.downloading || "در حال دانلود…", { kind: "info", ms: 0 });
+      const res = await fetch(fileApiUrl(`/api/files/${f.id}`), { headers: { Authorization: `Bearer ${token}` } });
+      if (!res.ok) {
+        setFlash(`${t.serverDown} (${res.status})`, { kind: "error", ms: 4500 });
+        return;
+      }
+      const blob = await res.blob();
+      const ok = await saveBlob(blob, f.name || "file", f.mime || blob.type);
+      setFlash(ok ? (t.fileSaved || "فایل ذخیره شد") : (t.errorGeneric || "خطا"), { kind: ok ? "success" : "error", ms: 2500 });
+    } catch (err) {
+      setFlash(err?.message || t.downloadFailed || t.errorGeneric, { kind: "error", ms: 4500 });
     }
-    const blob = await res.blob();
-    await saveBlob(blob, f.name || "file", f.mime || blob.type);
+  }
+
+  async function downloadMessageFile(m) {
+    setCtxMenu(null);
+    if (!m?.file_id) return;
+    try {
+      setFlash(t.downloading || "در حال دانلود…", { kind: "info", ms: 0 });
+      const res = await fetch(fileApiUrl(`/api/files/${m.file_id}`), {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (!res.ok) throw new Error(`http_${res.status}`);
+      const blob = await res.blob();
+      const ok = await saveBlob(blob, m.file_name || "file", m.file_mime || blob.type);
+      setFlash(ok ? (t.fileSaved || "فایل ذخیره شد") : (t.errorGeneric || "خطا"), { kind: ok ? "success" : "error", ms: 2500 });
+    } catch (err) {
+      setFlash(err?.message || t.downloadFailed || t.errorGeneric, { kind: "error", ms: 4500 });
+    }
   }
 
   function openDmWithPeer(peerId) {
@@ -2650,6 +2731,9 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       <button type="button" onClick={() => startReply(ctxMessage)}>{t.reply}</button>
       <button type="button" onClick={() => { setForwardMsg(ctxMessage); setForwardTargets(new Set()); setCtxMenu(null); }}>{t.forward}</button>
       <button type="button" onClick={() => { setCtxMenu(null); saveToSavedMessages(ctxMessage); }}>{t.saveToSaved || t.save}</button>
+      {ctxMessage?.file_id ? (
+        <button type="button" onClick={() => downloadMessageFile(ctxMessage)}>{t.saveToDevice || t.download}</button>
+      ) : null}
       {canCopyCtx ? <button type="button" onClick={() => copyMessage(ctxMessage)}>{t.copy}</button> : null}
       {canDeleteCtx ? (
         <button type="button" className="danger" onClick={() => deleteMessage(ctxMessage)}>{t.deleteMessage}</button>
@@ -2807,7 +2891,12 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
               ) : null}
               {view === "settings" ? (
                 <div className="panel-scroll settings-panel">
-                  {flash ? <div className="banner error settings-flash">{flash}</div> : null}
+                  {flash ? (
+                    <div className={`banner flash-banner settings-flash ${flashKind === "success" || flashKind === "info" ? "success" : "error"}`} role="status">
+                      <span className="flash-banner-text">{flash}</span>
+                      <button type="button" className="flash-banner-dismiss" onClick={clearFlash} aria-label={t.close || "×"}>×</button>
+                    </div>
+                  ) : null}
                   <div className="settings-card settings-card-profile">
                     <strong>{t.profile}</strong>
                     <div className="settings-avatar-row">
@@ -3154,7 +3243,10 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
                 </div>
               ) : null}
               {flash ? (
-                <div className={`banner ${flash === (t.uploadingFiles || "در حال ارسال…") || flash === (t.connectingServer || "در حال اتصال به سرور…") ? "success" : "error"}`}>{flash}</div>
+                <div className={`banner flash-banner ${flashKind === "success" || flashKind === "info" ? "success" : "error"}`} role="status">
+                  <span className="flash-banner-text">{flash}</span>
+                  <button type="button" className="flash-banner-dismiss" onClick={clearFlash} aria-label={t.close || "×"}>×</button>
+                </div>
               ) : null}
               <div className="msgs" ref={msgsRef}>
                 {messages.length === 0 ? (

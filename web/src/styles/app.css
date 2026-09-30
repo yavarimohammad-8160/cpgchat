@@ -1086,6 +1086,34 @@ select {
 .check.on { background: var(--tg-blue); border-color: var(--tg-blue); }
 .banner.error { background: #fdecea; color: #b42318; }
 .banner.success { background: #e7f3f0; color: #0b5c4a; }
+
+.flash-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 14px 8px;
+}
+.flash-banner-text {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.35;
+}
+.flash-banner-dismiss {
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: 0.7;
+  font-size: 18px;
+  line-height: 1;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  cursor: pointer;
+  padding: 0;
+}
+.flash-banner-dismiss:hover { opacity: 1; background: rgba(0,0,0,0.06); }
+.media-dl:disabled { opacity: 0.6; cursor: wait; }
 p.error { color: #b42318; font-size: 13px; }
 .success { color: #0b5c4a; font-size: 13px; }
 
