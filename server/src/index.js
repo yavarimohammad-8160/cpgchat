@@ -28,17 +28,28 @@ import {
 } from "./githubFiles.js";
 
 const PORT = Number(process.env.PORT || 8787);
-const WEB_ORIGIN = process.env.WEB_ORIGIN || process.env.CORS_ORIGIN || "http://localhost:5173";
-const ALLOWED_ORIGINS = new Set(
-  [WEB_ORIGIN, "https://chat.cpg-pars.ir", "http://localhost:5173", "http://127.0.0.1:5173"]
-    .concat(String(process.env.CORS_ORIGINS || "").split(","))
+const HOST = process.env.HOST || "0.0.0.0";
+
+function splitOrigins(value) {
+  return String(value || "")
+    .split(",")
     .map((s) => s.trim())
-    .filter(Boolean)
-);
+    .filter((s) => s && s !== "*");
+}
+
+const ALLOWED_ORIGINS = new Set([
+  ...splitOrigins(process.env.WEB_ORIGIN),
+  ...splitOrigins(process.env.CORS_ORIGIN),
+  ...splitOrigins(process.env.CORS_ORIGINS),
+  "https://chat.cpg-pars.ir",
+  "https://meet.cpg-pars.ir",
+  "http://localhost:5173",
+  "http://127.0.0.1:5173"
+]);
 
 function corsOrigin(origin, cb) {
   if (!origin) return cb(null, true);
-  if (ALLOWED_ORIGINS.has(origin) || /\.pages\.dev$/i.test(origin)) return cb(null, true);
+  if (ALLOWED_ORIGINS.has(origin)) return cb(null, true);
   return cb(null, false);
 }
 
@@ -218,11 +229,20 @@ app.use(cors(corsOptions));
 // HTTP download of cert installer (colleagues use this BEFORE trusting HTTPS)
 app.use("/cert-setup", express.static(path.join(paths.rootDir, "web", "public", "cert-setup"), { index: "index.html" }));
 app.use(express.json({ limit: "2mb" }));
+function stripLeak(res, body) {
+  if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.message !== "string") return body;
+  const status = res.statusCode || 200;
+  const leak = status >= 500 || /sqlite|syntax error|\bselect\b|\binsert\b|password_hash|\/opt\/|\/var\/|\bat\s+\S+:\d+/i.test(body.message);
+  if (!leak) return body;
+  const { message, ...rest } = body;
+  return rest;
+}
+
 app.use((_req, res, next) => {
   const sendJson = res.json.bind(res);
   res.json = (body) => {
     res.setHeader("Content-Type", "application/json; charset=utf-8");
-    return sendJson(body);
+    return sendJson(stripLeak(res, body));
   };
   next();
 });
@@ -1274,7 +1294,7 @@ function listDbBackups() {
 }
 
 
-app.get("/api/health", (_req, res) => res.json({ ok: true, name: "CPGChat", db: paths.dbPath }));
+app.get("/api/health", (_req, res) => res.json({ ok: true, name: "CPGChat" }));
 
 app.post("/api/auth/login", (req, res) => {
   const { ip, ua } = clientMeta(req);
@@ -2908,7 +2928,7 @@ io.on("connection", (socket) => {
   });
 });
 
-server.listen(PORT, () => {
+server.listen(PORT, HOST, () => {
   console.log(`CPGChat API http://localhost:${PORT}`);
   console.log(`db ${paths.dbPath}`);
 });
