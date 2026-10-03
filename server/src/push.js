@@ -92,12 +92,20 @@ export function notifyUser(userId, payload) {
       endpoint: row.endpoint,
       keys: { p256dh: row.p256dh, auth: row.auth }
     };
-    return webpush.sendNotification(subscription, body).catch((err) => {
+    return webpush.sendNotification(subscription, body, { TTL: 120 }).then((res) => {
+      const status = Number(res?.statusCode || 0);
+      console.log(`web-push user=${uid} status=${status}`);
+      return status;
+    }).catch((err) => {
       const status = Number(err?.statusCode || err?.status || 0);
       if (status === 404 || status === 410) {
         deleteEndpoint(row.endpoint);
+        console.warn(`web-push user=${uid} status=${status} removed`);
       } else {
-        console.warn("web-push send failed", status || err?.message || err);
+        const detail = String(err?.body || err?.message || "error")
+          .replace(/https?:\/\/\S+/g, "[endpoint]")
+          .slice(0, 200);
+        console.warn(`web-push user=${uid} status=${status} ${detail}`);
       }
       return null;
     });

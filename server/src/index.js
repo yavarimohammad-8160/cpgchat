@@ -765,7 +765,9 @@ function pushNotifyForMessage(cid, mid, row, convRow) {
 
   for (const uid of members) {
     try {
-      if (online.has(uid)) continue;
+      // Do not skip socket-online users. A live socket is not proof the
+      // device will show the message (backgrounded PWA, iOS, suspended tab).
+      // Calls already push as a backup for the same reason.
       if (isConversationMuted(cid, uid)) continue;
       const prefs = getNotifPrefs(uid);
       if (prefs.messages === "off") continue;
