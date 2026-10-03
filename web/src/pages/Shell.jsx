@@ -1,7 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Admin from "./Admin.jsx";
-import InstallPwa from "./InstallPwa.jsx";
-import { isStandalone, subscribeInstallPrompt } from "../pwa.js";
 import NewChat from "./NewChat.jsx";
 import CallOverlay from "./CallOverlay.jsx";
 import GroupCallOverlay from "./GroupCallOverlay.jsx";
@@ -260,7 +258,6 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   const [call, setCall] = useState(null);
   const [groupCall, setGroupCall] = useState(null);
   const [gcallActive, setGcallActive] = useState({});
-  const [pwaInstalled, setPwaInstalled] = useState(() => isStandalone());
   const [iceServers, setIceServers] = useState([{ urls: "stun:stun.l.google.com:19302" }]);
   const [turnReady, setTurnReady] = useState(null);
   const [ctxMenu, setCtxMenu] = useState(null);
@@ -423,19 +420,6 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     setProfileName(user?.name || "");
     setProfileUnit(user?.unit || "");
   }, [user?.id, user?.name, user?.unit]);
-
-  useEffect(() => {
-    const unsub = subscribeInstallPrompt(() => {
-      if (isStandalone()) setPwaInstalled(true);
-    });
-    const mq = window.matchMedia?.("(display-mode: standalone)");
-    const onMq = () => setPwaInstalled(isStandalone());
-    mq?.addEventListener?.("change", onMq);
-    return () => {
-      unsub();
-      mq?.removeEventListener?.("change", onMq);
-    };
-  }, []);
 
   useEffect(() => {
     if (!token) return;
@@ -3052,15 +3036,6 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
                     <strong>{t.certSetup || "HTTPS / certificate"}</strong>
                     <p className="hint">{t.certInstalledMsg || "گواهی امنیتی روی این سیستم نصب است."}</p>
                     <p className="settings-ok">{t.certInstalledOk || "گواهی نصب شد."}</p>
-                  </div>
-                  <div className="settings-card">
-                    <strong>{t.installApp || "Install app"}</strong>
-                    <p className="hint">{t.installAppHint || "https://172.19.111.8:5173 — بدون hosts."}</p>
-                    {pwaInstalled ? (
-                      <p className="settings-ok">{t.appInstalled || "Installed"}</p>
-                    ) : (
-                      <InstallPwa t={t} />
-                    )}
                   </div>
                   <div className="settings-card">
                     <button type="button" className="danger-btn" onClick={onLogout}>{t.logout}</button>
