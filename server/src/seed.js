@@ -85,4 +85,85 @@ if (conv && adminId) {
 }
 
 db.prepare("UPDATE users SET name = 'مدیر' WHERE email = 'admin@cpg-pars.com' AND name != 'مدیر'").run();
-console.log("seed: ready — مدیر (test users علی/مریم soft-deleted)");
+
+// Login and admin user-create must NOT open a DM with the office admin.
+// A one-time bulk create on 2026-09-26 (created_by m.yavari@cpg-pars.com, no
+// messages) left an empty DM on every other account, so a first login showed
+// محمد یاوری. Drop only those empty (or system-seed-only) DMs once. Real
+// history, calls, files, reactions, and any later intentional chat stay.
+const OFFICE_ADMIN_EMAIL = "m.yavari@cpg-pars.com";
+const SYSTEM_SEED_BODIES = new Set(["خوش آمدید به پایلوت CPGChat."]);
+
+function purgePhantomOfficeAdminDms() {
+  db.exec("CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+  const flag = "purged_phantom_admin_dms_v1";
+  if (db.prepare("SELECT key FROM schema_meta WHERE key = ?").get(flag)) return 0;
+  const office = byEmail.get(OFFICE_ADMIN_EMAIL);
+  const officeId = office ? Number(office.id) : 0;
+  let removed = 0;
+  if (officeId) {
+    const candidates = db.prepare(`
+      SELECT c.id
+      FROM conversations c
+      WHERE c.type = 'dm'
+        AND c.created_by = ?
+        AND EXISTS (
+          SELECT 1 FROM members ma WHERE ma.conversation_id = c.id AND ma.user_id = ?
+        )
+        AND (SELECT COUNT(*) FROM members x WHERE x.conversation_id = c.id) = 2
+    `).all(officeId, officeId);
+    const msgsOf = db.prepare(`
+      SELECT id, sender_id, body, file_id, deleted, reply_to_id, forwarded_from_id
+      FROM messages WHERE conversation_id = ?
+    `);
+    const reactionCount = db.prepare(`
+      SELECT COUNT(*) AS n
+      FROM message_reactions r
+      JOIN messages m ON m.id = r.message_id
+      WHERE m.conversation_id = ?
+    `);
+    const callCount = db.prepare("SELECT COUNT(*) AS n FROM call_logs WHERE conversation_id = ?");
+    const delReactions = db.prepare(`
+      DELETE FROM message_reactions WHERE message_id IN (SELECT id FROM messages WHERE conversation_id = ?)
+    `);
+    const delMessages = db.prepare("DELETE FROM messages WHERE conversation_id = ?");
+    const delPrefs = db.prepare("DELETE FROM conversation_prefs WHERE conversation_id = ?");
+    const delReads = db.prepare("DELETE FROM conversation_reads WHERE conversation_id = ?");
+    const delMembers = db.prepare("DELETE FROM members WHERE conversation_id = ?");
+    const delConv = db.prepare("DELETE FROM conversations WHERE id = ? AND type = 'dm'");
+    for (const row of candidates) {
+      const id = Number(row.id);
+      const msgs = msgsOf.all(id);
+      const onlySeed = msgs.length > 0 && msgs.every((m) => {
+        if (Number(m.deleted || 0) !== 0) return false;
+        if (m.file_id || m.reply_to_id || m.forwarded_from_id) return false;
+        if (Number(m.sender_id) !== officeId) return false;
+        return SYSTEM_SEED_BODIES.has(String(m.body || "").trim());
+      });
+      if (msgs.length > 0 && !onlySeed) continue;
+      if (Number(reactionCount.get(id)?.n || 0) > 0) continue;
+      try {
+        if (Number(callCount.get(id)?.n || 0) > 0) continue;
+      } catch {
+        // call_logs.conversation_id missing on a very old DB — leave the chat
+        continue;
+      }
+      if (onlySeed) {
+        delReactions.run(id);
+        delMessages.run(id);
+      }
+      const left = Number(msgsOf.all(id).length);
+      if (left !== 0) continue;
+      delPrefs.run(id);
+      delReads.run(id);
+      delMembers.run(id);
+      const result = delConv.run(id);
+      if (Number(result?.changes || 0) > 0) removed += 1;
+    }
+  }
+  db.prepare("INSERT INTO schema_meta (key, value) VALUES (?, ?)").run(flag, String(removed));
+  return removed;
+}
+
+const purgedDms = purgePhantomOfficeAdminDms();
+console.log(`seed: ready — مدیر (test users علی/مریم soft-deleted); empty admin DMs removed=${purgedDms}`);
