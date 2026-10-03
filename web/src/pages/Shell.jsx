@@ -14,6 +14,7 @@ import { prefetchUsers } from "../usersCache.js";
 import { subscribePush, unsubscribePush } from "../pushClient.js";
 import { saveBlob, saveResultFlash, mapDownloadError } from "../saveFile.js";
 import { compressFilesForUpload } from "../compressImage.js";
+import { handleComposerPaste } from "../clipboardImages.js";
 
 function Icon({ d, size = 22, className = "nav-icon" }) {
   return (
@@ -1580,6 +1581,12 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     await sendFiles(raw);
   }
 
+  function onComposerPaste(e) {
+    // Image clipboard items use the same upload path as the photo/file picker.
+    // Text-only paste is not prevented, so normal typing paste still works.
+    handleComposerPaste(e, (images) => { sendFiles(images); });
+  }
+
   function dtHasFiles(e) {
     return [...(e.dataTransfer?.types || [])].includes("Files");
   }
@@ -2213,6 +2220,30 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     clearTimeout(longPressRef.current);
   }
 
+  function messageLooksLikeImage(m) {
+    const mime = String(m?.file_mime || "").toLowerCase();
+    if (mime.startsWith("image/")) return true;
+    return /\.(png|jpe?g|gif|webp|bmp|heic|heif|svg)$/i.test(String(m?.file_name || ""));
+  }
+
+  async function blobToPng(blob) {
+    const type = String(blob?.type || "").toLowerCase();
+    if (type === "image/png") return blob;
+    if (typeof createImageBitmap !== "function") return null;
+    const bmp = await createImageBitmap(blob);
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = bmp.width || 1;
+      canvas.height = bmp.height || 1;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return null;
+      ctx.drawImage(bmp, 0, 0);
+      return await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    } finally {
+      bmp.close?.();
+    }
+  }
+
   async function copyMessage(m) {
     setCtxMenu(null);
     if (!m || m.deleted) return;
@@ -2220,50 +2251,60 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     if (isFile && m.file_id) {
       try {
         setFlash(t.copyingFile || "در حال کپی فایل…");
+        const name = m.file_name || "file";
+        const image = messageLooksLikeImage(m);
+        let wrote = false;
+        // clipboard.write must start inside the click. Pass a Promise so the
+        // image fetch does not expire the user gesture (Safari/Chrome).
+        if (image && typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+          try {
+            const pngPromise = (async () => {
+              const res = await fetch(fileApiUrl(`/api/files/${m.file_id}`), {
+                headers: { Authorization: `Bearer ${token}` }
+              });
+              if (!res.ok) throw new Error(`http_${res.status}`);
+              const blob = await res.blob();
+              const mime = m.file_mime || blob.type || "image/png";
+              const typed = blob.type ? blob : new Blob([blob], { type: mime });
+              const png = await blobToPng(typed);
+              if (!png) throw new Error("png_convert_failed");
+              return png;
+            })();
+            await navigator.clipboard.write([new ClipboardItem({ "image/png": pngPromise })]);
+            wrote = true;
+          } catch {
+            wrote = false;
+          }
+        }
+        if (!wrote && !image && typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+          try {
+            const res = await fetch(fileApiUrl(`/api/files/${m.file_id}`), {
+              headers: { Authorization: `Bearer ${token}` }
+            });
+            if (!res.ok) throw new Error(`http_${res.status}`);
+            const blob = await res.blob();
+            const mime = m.file_mime || blob.type || "application/octet-stream";
+            const typed = blob.type ? blob : new Blob([blob], { type: mime });
+            await navigator.clipboard.write([new ClipboardItem({ [mime]: typed })]);
+            wrote = true;
+          } catch {
+            wrote = false;
+          }
+        }
+        if (wrote) {
+          setFlash(t.copied || "کپی شد", { kind: "success", ms: 2500 });
+          return;
+        }
         const res = await fetch(fileApiUrl(`/api/files/${m.file_id}`), {
           headers: { Authorization: `Bearer ${token}` }
         });
         if (!res.ok) throw new Error(`http_${res.status}`);
         const blob = await res.blob();
         const mime = m.file_mime || blob.type || "application/octet-stream";
-        const name = m.file_name || "file";
         const typed = blob.type ? blob : new Blob([blob], { type: mime });
-        let wrote = false;
-        if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
-          try {
-            const item = new ClipboardItem({ [mime]: typed });
-            await navigator.clipboard.write([item]);
-            wrote = true;
-          } catch {
-            // Many browsers only allow image/png on clipboard — try png for images.
-            if (String(mime).startsWith("image/") && mime !== "image/png") {
-              try {
-                const pngBlob = typed.type === "image/png" ? typed : await (async () => {
-                  try {
-                    const bmp = await createImageBitmap(typed);
-                    const canvas = document.createElement("canvas");
-                    canvas.width = bmp.width;
-                    canvas.height = bmp.height;
-                    canvas.getContext("2d").drawImage(bmp, 0, 0);
-                    bmp.close?.();
-                    return await new Promise((r) => canvas.toBlob(r, "image/png"));
-                  } catch { return null; }
-                })();
-                if (pngBlob) {
-                  await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
-                  wrote = true;
-                }
-              } catch { /* fall through */ }
-            }
-          }
-        }
-        if (wrote) {
-          setFlash(t.copied || "کپی شد", { kind: "success", ms: 2500 });
-        } else {
-          const status = await saveBlob(typed, name, mime);
-          const flash = saveResultFlash(status, t);
-          setFlash(flash.msg, { kind: flash.kind, ms: flash.kind === "error" ? 3500 : 2500 });
-        }
+        const status = await saveBlob(typed, name, mime);
+        const flash = saveResultFlash(status, t);
+        setFlash(flash.msg, { kind: flash.kind, ms: flash.kind === "error" ? 3500 : 2500 });
       } catch (err) {
         setFlash(mapDownloadError(err, t), { kind: "error", ms: 3500 });
       }
@@ -3535,6 +3576,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
                       placeholder={t.placeholder}
                       onChange={(e) => { onComposerChange(e.target.value); resizeComposer(e.target); }}
                       onKeyDown={onComposerKeyDown}
+                      onPaste={onComposerPaste}
                       onFocus={() => { setAttachMenuOpen(false); setReactStripId(null); }}
                       onBlur={() => emitTypingStop(active)}
                       autoComplete="off"
