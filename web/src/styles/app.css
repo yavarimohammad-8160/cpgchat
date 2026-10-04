@@ -475,17 +475,38 @@ input:focus, textarea:focus, select:focus {
 }
 .drop-overlay strong { font-size: 20px; }
 .drop-overlay span { font-size: 13px; opacity: 0.9; }
+.upload-stack { display: flex; flex-direction: column; gap: 4px; margin: 0 8px 4px; }
 .upload-bar {
   color: #0b5c4a;
   background: #e7f3f0;
   font-size: 13px;
   font-weight: 600;
   padding: 8px 12px;
-  margin: 0 8px 4px;
   border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.upload-bar-label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
+}
+.upload-cancel {
+  border: 0;
+  background: transparent;
+  color: #b42318;
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+  flex: none;
+}
+.msg-edited {
+  font-size: 11px;
+  opacity: 0.75;
+  margin-inline-end: 6px;
 }
 
 .thread-head {

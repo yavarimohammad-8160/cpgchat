@@ -355,6 +355,15 @@ try {
   if (!/duplicate column/i.test(msg)) console.warn("migrate messages.duration_sec:", msg);
 }
 
+try {
+  if (!tableColumns("messages").includes("edited_at")) {
+    db.exec("ALTER TABLE messages ADD COLUMN edited_at TEXT");
+  }
+} catch (err) {
+  const msg = String(err?.message || err);
+  if (!/duplicate column/i.test(msg)) console.warn("migrate messages.edited_at:", msg);
+}
+
 db.exec(`
 CREATE TABLE IF NOT EXISTS conversation_reads (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

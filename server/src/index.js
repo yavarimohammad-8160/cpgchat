@@ -26,6 +26,7 @@ import {
   openGithubFile,
   deleteGithubFile
 } from "./githubFiles.js";
+import { mutationDecision } from "./messageAccess.js";
 
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || "0.0.0.0";
@@ -809,6 +810,96 @@ function pushNotifyForMessage(cid, mid, row, convRow) {
   }
 }
 
+
+const cancelledUploadTokens = new Map();
+const uploadMessageIds = new Map();
+
+function uploadTokenKey(userId, token) {
+  const t = String(token || "").trim().slice(0, 80);
+  if (!t) return "";
+  return `${Number(userId)}:${t}`;
+}
+
+function rememberCancelledUpload(userId, token) {
+  const key = uploadTokenKey(userId, token);
+  if (!key) return;
+  cancelledUploadTokens.set(key, Date.now());
+  if (cancelledUploadTokens.size > 400) {
+    const cutoff = Date.now() - 15 * 60 * 1000;
+    for (const [k, ts] of cancelledUploadTokens) {
+      if (ts < cutoff) cancelledUploadTokens.delete(k);
+    }
+  }
+}
+
+function isUploadCancelled(userId, token) {
+  const key = uploadTokenKey(userId, token);
+  return !!(key && cancelledUploadTokens.has(key));
+}
+
+function rememberUploadMessage(userId, token, cid, mid) {
+  const key = uploadTokenKey(userId, token);
+  if (!key || !mid) return;
+  uploadMessageIds.set(key, { cid: Number(cid), mid: Number(mid) });
+}
+
+function discardUploadedFile(fileId) {
+  const id = Number(fileId);
+  if (!id) return;
+  const file = db.prepare("SELECT * FROM files WHERE id = ?").get(id);
+  if (!file) return;
+  const still = db.prepare(
+    "SELECT COUNT(*) AS n FROM messages WHERE file_id = ? AND IFNULL(deleted, 0) = 0"
+  ).get(id);
+  if (Number(still?.n || 0) > 0) return;
+  db.prepare("DELETE FROM files WHERE id = ?").run(id);
+  const gh = file.github_path || (String(file.path || "").startsWith("uploads/") ? file.path : "");
+  if (gh && gh !== "pending") {
+    deleteGithubFile(gh).catch((err) => console.error("github delete", err?.message || err));
+  } else if (file.path && file.path !== "pending") {
+    try { fs.unlinkSync(path.join(UPLOAD_DIR, file.path)); } catch { /* missing on disk */ }
+  }
+}
+
+function hardRemoveUnsentMessage(mid, fileId) {
+  if (mid) db.prepare("DELETE FROM messages WHERE id = ?").run(Number(mid));
+  discardUploadedFile(fileId);
+}
+
+function messageMutationGate(msg, actorId) {
+  const cid = Number(msg.conversation_id);
+  const conv = db.prepare("SELECT type FROM conversations WHERE id = ?").get(cid);
+  const memberIds = db.prepare("SELECT user_id FROM members WHERE conversation_id = ?").all(cid).map((r) => r.user_id);
+  const reads = db.prepare(
+    "SELECT user_id, last_read_message_id FROM conversation_reads WHERE conversation_id = ?"
+  ).all(cid);
+  const decision = mutationDecision({
+    actorId,
+    senderId: msg.sender_id,
+    conversationType: conv?.type || "",
+    memberIds,
+    messageId: msg.id,
+    reads
+  });
+  if (decision.ok) return null;
+  if (decision.error === "already_seen") {
+    return { status: 403, body: { error: "already_seen", message: "Recipient has already seen this message" } };
+  }
+  return { status: 403, body: { error: "forbidden" } };
+}
+
+function softDeleteMessage(msg) {
+  const mid = Number(msg.id);
+  const cid = Number(msg.conversation_id);
+  if (Number(msg.deleted) === 1) return { ok: true, already: true };
+  const fileId = msg.file_id == null ? null : Number(msg.file_id);
+  db.prepare("UPDATE messages SET deleted = 1, body = NULL, file_id = NULL WHERE id = ?").run(mid);
+  if (fileId) discardUploadedFile(fileId);
+  if (io) io.to(`conv:${cid}`).emit("message:deleted", { conversationId: cid, messageId: mid });
+  emitConversationRefresh(cid);
+  return { ok: true };
+}
+
 function emitConversationRead(cid, userId, lastReadMessageId) {
   if (!io) return;
   const payload = {
@@ -986,7 +1077,7 @@ function resolveMentions(body, conversationId) {
 function loadMessageRow(mid) {
   return db.prepare(`
     SELECT m.id, m.conversation_id, m.body, m.created_at, m.sender_id, m.deleted, m.reply_to_id, m.forwarded_from_id,
-           m.mentions, m.link_preview, m.duration_sec,
+           m.mentions, m.link_preview, m.duration_sec, m.edited_at,
            u.name AS sender_name, u.avatar_path AS sender_avatar_path,
            m.file_id, f.name AS file_name, f.size AS file_size, f.mime AS file_mime
     FROM messages m
@@ -1150,7 +1241,8 @@ function presentMessage(r, meId, peerLastRead = null, extras = null) {
       read: mine ? read : false,
       mentions: [],
       link_preview: null,
-      duration_sec: null
+      duration_sec: null,
+      edited_at: null
     };
   }
   const fileId = r.file_id == null ? null : Number(r.file_id);
@@ -1178,7 +1270,8 @@ function presentMessage(r, meId, peerLastRead = null, extras = null) {
     read: mine ? read : false,
     mentions: parseMentionsJson(r.mentions),
     link_preview: parseLinkPreviewJson(r.link_preview),
-    duration_sec: r.duration_sec == null ? null : Number(r.duration_sec)
+    duration_sec: r.duration_sec == null ? null : Number(r.duration_sec),
+    edited_at: r.edited_at || null
   };
 }
 
@@ -1974,7 +2067,7 @@ app.get("/api/conversations/:id/messages", authMiddleware, (req, res) => {
   if (q) {
     rows = db.prepare(`
       SELECT m.id, m.conversation_id, m.body, m.created_at, m.sender_id, m.deleted, m.reply_to_id, m.forwarded_from_id,
-             m.mentions, m.link_preview, m.duration_sec,
+             m.mentions, m.link_preview, m.duration_sec, m.edited_at,
              u.name AS sender_name, u.avatar_path AS sender_avatar_path,
              m.file_id, f.name AS file_name, f.size AS file_size, f.mime AS file_mime
       FROM messages m
@@ -1992,7 +2085,7 @@ app.get("/api/conversations/:id/messages", authMiddleware, (req, res) => {
   }
   rows = db.prepare(`
     SELECT m.id, m.conversation_id, m.body, m.created_at, m.sender_id, m.deleted, m.reply_to_id, m.forwarded_from_id,
-           m.mentions, m.link_preview, m.duration_sec,
+           m.mentions, m.link_preview, m.duration_sec, m.edited_at,
            u.name AS sender_name, u.avatar_path AS sender_avatar_path,
            m.file_id, f.name AS file_name, f.size AS file_size, f.mime AS file_mime
     FROM messages m
@@ -2090,11 +2183,22 @@ app.post("/api/conversations/:id/files", authMiddleware, (req, res) => {
 async function storeConversationFile(req, res, cid) {
   const original = decodeUtf8Filename(req.file.originalname);
   const storedName = original && !isMojibakeName(original) ? original : req.file.originalname;
+  const clientUploadId = String(req.body?.client_upload_id || "").trim().slice(0, 80);
+  let clientAborted = !!req.aborted;
+  req.on("aborted", () => { clientAborted = true; });
   const fileInfo = db.prepare(
     "INSERT INTO files (owner_id, name, mime, size, path) VALUES (?, ?, ?, ?, ?)"
   ).run(req.user.id, storedName, req.file.mimetype, req.file.size, "pending");
   const fileId = Number(fileInfo.lastInsertRowid);
   const ghPath = githubPathFor(fileId, storedName);
+  function cancelledNow() {
+    return clientAborted || isUploadCancelled(req.user.id, clientUploadId);
+  }
+  if (cancelledNow()) {
+    db.prepare("DELETE FROM files WHERE id = ?").run(fileId);
+    if (!res.headersSent) res.status(400).json({ error: "cancelled" });
+    return;
+  }
   console.log("storeConversationFile start", {
     cid,
     fileId,
@@ -2105,6 +2209,12 @@ async function storeConversationFile(req, res, cid) {
   });
   try {
     await putGithubFile(ghPath, req.file.buffer);
+    if (cancelledNow()) {
+      db.prepare("UPDATE files SET path = ?, github_path = ? WHERE id = ?").run(ghPath, ghPath, fileId);
+      discardUploadedFile(fileId);
+      if (!res.headersSent) res.status(400).json({ error: "cancelled" });
+      return;
+    }
     db.prepare("UPDATE files SET path = ?, github_path = ? WHERE id = ?").run(ghPath, ghPath, fileId);
     console.log("storeConversationFile ok", { fileId, size: req.file.size, githubPath: ghPath });
   } catch (err) {
@@ -2119,6 +2229,11 @@ async function storeConversationFile(req, res, cid) {
     }
     return;
   }
+  if (cancelledNow()) {
+    discardUploadedFile(fileId);
+    if (!res.headersSent) res.status(400).json({ error: "cancelled" });
+    return;
+  }
   let durationSec = null;
   const durRaw = req.body?.duration_sec ?? req.body?.durationSec;
   if (durRaw != null && durRaw !== "") {
@@ -2129,14 +2244,29 @@ async function storeConversationFile(req, res, cid) {
     "INSERT INTO messages (conversation_id, sender_id, body, file_id, duration_sec) VALUES (?, ?, ?, ?, ?)"
   ).run(cid, req.user.id, null, fileId, durationSec);
   const mid = Number(msgInfo.lastInsertRowid);
+  rememberUploadMessage(req.user.id, clientUploadId, cid, mid);
+  if (cancelledNow()) {
+    hardRemoveUnsentMessage(mid, fileId);
+    if (!res.headersSent) res.status(400).json({ error: "cancelled" });
+    return;
+  }
   markConversationRead(cid, req.user.id, mid);
   let rawRow = loadMessageRow(mid);
   if (!rawRow) {
     try { spawnSync("sleep", ["0.25"], { stdio: "ignore" }); } catch { /* */ }
     rawRow = loadMessageRow(mid);
   }
+  if (cancelledNow() || Number(rawRow?.deleted) === 1) {
+    if (rawRow && Number(rawRow.deleted) !== 1) hardRemoveUnsentMessage(mid, fileId);
+    if (!res.headersSent) res.status(400).json({ error: "cancelled" });
+    return;
+  }
   const msg = presentMessage(rawRow, req.user.id);
   res.status(201).json(msg);
+  if (cancelledNow()) {
+    softDeleteMessage(rawRow);
+    return;
+  }
   // Emit immediately with the row we just wrote — peer should see file in ~1–2s.
   try { emitMessageNew(cid, mid, rawRow); } catch (err) { console.error("emit file message", err); }
 }
@@ -2148,33 +2278,81 @@ app.delete("/api/conversations/:id/messages/:messageId", authMiddleware, (req, r
     if (!isMember(cid, req.user.id)) return res.status(403).json({ error: "forbidden" });
     const msg = db.prepare("SELECT * FROM messages WHERE id = ? AND conversation_id = ?").get(mid, cid);
     if (!msg) return res.status(404).json({ error: "not_found" });
-    const mine = Number(msg.sender_id) === Number(req.user.id);
-    if (!mine && req.user.role !== "admin") return res.status(403).json({ error: "forbidden" });
     if (Number(msg.deleted) === 1) return res.json({ ok: true, already: true });
-
-    const fileId = msg.file_id == null ? null : Number(msg.file_id);
-    db.prepare("UPDATE messages SET deleted = 1, body = NULL, file_id = NULL WHERE id = ?").run(mid);
-
-    if (fileId) {
-      const still = db.prepare("SELECT COUNT(*) AS n FROM messages WHERE file_id = ? AND IFNULL(deleted, 0) = 0").get(fileId);
-      if (Number(still?.n || 0) === 0) {
-        const file = db.prepare("SELECT * FROM files WHERE id = ?").get(fileId);
-        const gh = file?.github_path || (String(file?.path || "").startsWith("uploads/") ? file.path : "");
-        if (gh) {
-          deleteGithubFile(gh).catch((err) => console.error("github delete", err?.message || err));
-        } else if (file?.path) {
-          try { fs.unlinkSync(path.join(UPLOAD_DIR, file.path)); } catch { /* missing on disk */ }
-        }
-        db.prepare("DELETE FROM files WHERE id = ?").run(fileId);
-      }
-    }
-
-    io.to(`conv:${cid}`).emit("message:deleted", { conversationId: cid, messageId: mid });
-    emitConversationRefresh(cid);
-    res.json({ ok: true });
+    const deny = messageMutationGate(msg, req.user.id);
+    if (deny) return res.status(deny.status).json(deny.body);
+    res.json(softDeleteMessage(msg));
   } catch (err) {
     console.error("delete message", err);
     res.status(500).json({ error: "delete_failed", message: String(err?.message || err) });
+  }
+});
+
+app.patch("/api/conversations/:id/messages/:messageId", authMiddleware, async (req, res) => {
+  try {
+    const cid = Number(req.params.id);
+    const mid = Number(req.params.messageId);
+    if (!isMember(cid, req.user.id)) return res.status(403).json({ error: "forbidden" });
+    const msg = db.prepare("SELECT * FROM messages WHERE id = ? AND conversation_id = ?").get(mid, cid);
+    if (!msg || Number(msg.deleted) === 1) return res.status(404).json({ error: "not_found" });
+    if (msg.file_id != null) return res.status(400).json({ error: "not_text", message: "Only text messages can be edited" });
+    const deny = messageMutationGate(msg, req.user.id);
+    if (deny) return res.status(deny.status).json(deny.body);
+    const body = String(req.body?.body || "").trim();
+    if (!body) return res.status(400).json({ error: "empty" });
+    const mentionIds = resolveMentions(body, cid);
+    const mentionsJson = mentionIds.length ? JSON.stringify(mentionIds) : null;
+    let previewJson = null;
+    if (extractUrls(body).length) {
+      try {
+        const preview = await fetchLinkPreview(body);
+        if (preview) previewJson = JSON.stringify(preview);
+      } catch (err) {
+        console.warn("link preview edit", err?.message || err);
+      }
+    }
+    db.prepare(
+      "UPDATE messages SET body = ?, mentions = ?, link_preview = ?, edited_at = datetime('now') WHERE id = ?"
+    ).run(body, mentionsJson, previewJson, mid);
+    const row = loadMessageRow(mid);
+    if (io) {
+      const members = new Set(memberIdsOf(cid));
+      for (const socket of io.sockets.sockets.values()) {
+        const uid = Number(socket.user?.id);
+        if (!uid || !members.has(uid)) continue;
+        socket.emit("message:edited", {
+          conversationId: cid,
+          message: presentMessage(row, uid)
+        });
+      }
+    }
+    emitConversationRefresh(cid);
+    res.json(presentMessage(row, req.user.id));
+  } catch (err) {
+    console.error("edit message", err);
+    res.status(500).json({ error: "edit_failed", message: String(err?.message || err) });
+  }
+});
+
+app.post("/api/conversations/:id/uploads/cancel", authMiddleware, (req, res) => {
+  try {
+    const cid = Number(req.params.id);
+    if (!isMember(cid, req.user.id)) return res.status(403).json({ error: "forbidden" });
+    const token = String(req.body?.client_upload_id || "").trim().slice(0, 80);
+    if (token) rememberCancelledUpload(req.user.id, token);
+    const remembered = token ? uploadMessageIds.get(uploadTokenKey(req.user.id, token)) : null;
+    const mid = Number(req.body?.message_id || remembered?.mid || 0);
+    if (!mid) return res.json({ ok: true, pending: true });
+    if (remembered && Number(remembered.cid) !== cid) return res.status(403).json({ error: "forbidden" });
+    const msg = db.prepare("SELECT * FROM messages WHERE id = ? AND conversation_id = ?").get(mid, cid);
+    if (!msg) return res.json({ ok: true, missing: true });
+    if (Number(msg.deleted) === 1) return res.json({ ok: true, already: true });
+    const deny = messageMutationGate(msg, req.user.id);
+    if (deny) return res.status(deny.status).json(deny.body);
+    res.json(softDeleteMessage(msg));
+  } catch (err) {
+    console.error("cancel upload", err);
+    res.status(500).json({ error: "cancel_failed" });
   }
 });
 

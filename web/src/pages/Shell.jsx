@@ -276,6 +276,8 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [dropActive, setDropActive] = useState(false);
   const [uploadQueue, setUploadQueue] = useState([]);
+  const uploadAbortRef = useRef(new Map());
+  const [editing, setEditing] = useState(null);
   const dropDepthRef = useRef(0);
   const [reactStripId, setReactStripId] = useState(null);
   const [highlightId, setHighlightId] = useState(null);
@@ -928,6 +930,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
 
   useEffect(() => {
     setReplyTo(null);
+    setEditing(null);
     setEmojiOpen(false);
     setAttachMenuOpen(false);
     setReactStripId(null);
@@ -1067,6 +1070,12 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
         softRefreshMessages(cid);
       }
     };
+    const onEdited = ({ conversationId, message }) => {
+      if (!message || Number(conversationId) !== Number(activeRef.current)) return;
+      setMessages((list) => list.map((m) => (
+        Number(m.id) === Number(message.id) ? { ...m, ...message } : m
+      )));
+    };
     const onDeleted = ({ conversationId, messageId }) => {
       if (Number(conversationId) === Number(activeRef.current)) {
         setMessages((list) => list.map((m) => (
@@ -1193,6 +1202,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     socket.on("conversation:new", onNew);
     socket.on("conversation:updated", onUpdated);
     socket.on("message:deleted", onDeleted);
+    socket.on("message:edited", onEdited);
     socket.on("message:reaction", onReaction);
     const onGInvite = (p) => {
       const cid = Number(p.conversationId);
@@ -1274,6 +1284,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       socket.off("conversation:new", onNew);
       socket.off("conversation:updated", onUpdated);
       socket.off("message:deleted", onDeleted);
+      socket.off("message:edited", onEdited);
       socket.off("message:reaction", onReaction);
       socket.off("call:ring", onRing);
       socket.off("call:offer", onOffer);
@@ -1418,7 +1429,42 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     el.style.overflowY = el.scrollHeight > 140 ? "auto" : "hidden";
   }
 
+  async function saveEdit() {
+    const body = text.trim();
+    const messageId = editing?.id;
+    if (!body || !active || !messageId) return;
+    emitTypingStop(active);
+    try {
+      const res = await apiFetch(`/api/conversations/${active}/messages/${messageId}`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ body }),
+        timeoutMs: 25000,
+        retries: 0
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (data?.error === "already_seen") setFlash(t.alreadySeen || "گیرنده این پیام را دیده است");
+        else if (res.status === 403) setFlash(t.forbidden || t.errorGeneric);
+        else setFlash(t.errorGeneric);
+        return;
+      }
+      setMessages((list) => list.map((row) => (
+        Number(row.id) === Number(messageId) ? { ...row, ...data } : row
+      )));
+      setText("");
+      setEditing(null);
+      setEmojiOpen(false);
+    } catch {
+      setFlash(t.serverDown);
+    }
+  }
+
   async function send() {
+    if (editing?.id) {
+      await saveEdit();
+      return;
+    }
     const body = text.trim();
     if (!body || !active) return;
     emitTypingStop(active);
@@ -1505,6 +1551,76 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     return "type";
   }
 
+  function beginUpload(label) {
+    const id = `up-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const ac = new AbortController();
+    uploadAbortRef.current.set(id, ac);
+    setUploadQueue((q) => [...q, { id, label }]);
+    return { id, signal: ac.signal };
+  }
+
+  function endUpload(id) {
+    uploadAbortRef.current.delete(id);
+    setUploadQueue((q) => q.filter((item) => item.id !== id));
+  }
+
+  function cancelUpload(id) {
+    uploadAbortRef.current.get(id)?.abort();
+  }
+
+  async function notifyUploadCancelled(cid, clientUploadId, res) {
+    let messageId = null;
+    if (res) {
+      try {
+        const data = await res.clone().json();
+        if (data?.id) messageId = Number(data.id);
+      } catch { /* response body may be empty after abort */ }
+    }
+    try {
+      await fetch(apiUrl(`/api/conversations/${cid}/uploads/cancel`), {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          client_upload_id: clientUploadId,
+          message_id: messageId || undefined
+        })
+      });
+    } catch { /* server also checks the cancel token */ }
+  }
+
+  async function uploadOne(cid, file, filename, fields = {}) {
+    const job = beginUpload(filename || file?.name || "file");
+    const extra = { ...fields, client_upload_id: job.id };
+    try {
+      const res = await postForm(`/api/conversations/${cid}/files`, {
+        file,
+        fieldName: "file",
+        filename,
+        fields: extra,
+        signal: job.signal
+      });
+      if (job.signal.aborted) {
+        await notifyUploadCancelled(cid, job.id, res);
+        return "cancelled";
+      }
+      let data = {};
+      try { data = await res.clone().json(); } catch { data = {}; }
+      if (!res.ok && (data?.error === "cancelled" || res.status === 400 && data?.error === "cancelled")) {
+        return "cancelled";
+      }
+      await takeSavedMessage(res);
+      return "sent";
+    } catch (err) {
+      if (err?.code === "cancelled" || job.signal.aborted) {
+        await notifyUploadCancelled(cid, job.id, null);
+        return "cancelled";
+      }
+      throw err;
+    } finally {
+      endUpload(job.id);
+    }
+  }
+
   async function sendFiles(fileList) {
     const files = [...(fileList || [])].filter(Boolean);
     if (!files.length) {
@@ -1515,6 +1631,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       setFlash(t.openChatFirst || "ابتدا یک گفتگو را باز کنید");
       return;
     }
+    const cid = Number(active);
     setAttachMenuOpen(false);
     setEmojiOpen(false);
     setFlash(`${t.uploadingFiles || "در حال ارسال…"} (${files.length})`);
@@ -1527,6 +1644,8 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       prepared = files;
     }
     const errors = [];
+    let cancelled = 0;
+    let sent = 0;
     for (const file of prepared) {
       const why = rejectReason(file);
       if (why === "too_large") {
@@ -1538,31 +1657,23 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
         continue;
       }
       const label = file.name || "file";
-      setUploadQueue((q) => [...q, label]);
       try {
         // Always pass a filename — iOS blobs / HEIC sometimes lack a stable name in FormData.
         const filename = file.name || `upload-${Date.now()}.bin`;
-        const res = await postForm(`/api/conversations/${active}/files`, {
-          file,
-          fieldName: "file",
-          filename
-        });
-        await takeSavedMessage(res);
+        const outcome = await uploadOne(cid, file, filename);
+        if (outcome === "cancelled") cancelled += 1;
+        else sent += 1;
       } catch (err) {
         const msg = err?.code === "timeout"
           ? (t.uploadTimedOut || err.message)
           : (err?.message || t.serverDown);
         errors.push(`${label}: ${msg}`);
-      } finally {
-        setUploadQueue((q) => {
-          const i = q.indexOf(label);
-          if (i < 0) return q;
-          return q.slice(0, i).concat(q.slice(i + 1));
-        });
       }
     }
     if (errors.length) {
       setFlash(errors.join(" · "), { kind: "error", ms: 5500 });
+    } else if (cancelled && !sent) {
+      setFlash(t.sendCancelled || "ارسال لغو شد", { kind: "info", ms: 2500 });
     } else {
       setFlash(t.filesSent || "فایل ارسال شد", { kind: "success", ms: 2500 });
     }
@@ -1630,7 +1741,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     return detail ? `${detail} (${res.status})` : `${t.errorGeneric} (${res.status})`;
   }
 
-  async function postForm(path, { file, fieldName = "file", filename, fields } = {}) {
+  async function postForm(path, { file, fieldName = "file", filename, fields, signal } = {}) {
     const UPLOAD_TIMEOUT_MS = 60_000;
     function buildBody() {
       const fd = new FormData();
@@ -1643,9 +1754,27 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       }
       return fd;
     }
+    function throwAbort(err) {
+      if (signal?.aborted) {
+        const ce = new Error("cancelled");
+        ce.code = "cancelled";
+        throw ce;
+      }
+      if (err?.name === "AbortError") {
+        const te = new Error(t.uploadTimedOut || "ارسال فایل طولانی شد. دوباره تلاش کنید.");
+        te.code = "timeout";
+        throw te;
+      }
+      throw err;
+    }
     async function attempt(url) {
       const ac = new AbortController();
       const timer = setTimeout(() => ac.abort(), UPLOAD_TIMEOUT_MS);
+      const onUserAbort = () => ac.abort();
+      if (signal) {
+        if (signal.aborted) ac.abort();
+        else signal.addEventListener("abort", onUserAbort, { once: true });
+      }
       try {
         return await fetch(url, {
           method: "POST",
@@ -1654,14 +1783,10 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
           signal: ac.signal
         });
       } catch (err) {
-        if (err?.name === "AbortError") {
-          const te = new Error(t.uploadTimedOut || "ارسال فایل طولانی شد. دوباره تلاش کنید.");
-          te.code = "timeout";
-          throw te;
-        }
-        throw err;
+        throwAbort(err);
       } finally {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", onUserAbort);
       }
     }
     const direct = directApiUrl(path);
@@ -1670,11 +1795,13 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     try {
       res = await attempt(first);
     } catch (err) {
+      if (err?.code === "cancelled" || signal?.aborted) throw err;
       // Proxy hang/timeout/network: one retry via direct Render (MCI may allow it).
       if (first !== direct) {
         try {
           return await attempt(direct);
         } catch (err2) {
+          if (err2?.code === "cancelled" || signal?.aborted) throw err2;
           const net = new Error(err2?.message || err?.message || "Failed to fetch");
           net.code = err2?.code === "timeout" || err?.code === "timeout" ? "timeout" : "network";
           throw net;
@@ -1734,28 +1861,19 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
       return;
     }
     setFlash(t.uploadingFiles || "در حال ارسال…");
-    setUploadQueue((q) => [...q, filename]);
     const fields = {};
     if (durationSec != null && Number(durationSec) > 0) {
       fields.duration_sec = String(Math.round(Number(durationSec)));
     }
     try {
-      const res = await postForm(`/api/conversations/${active}/files`, {
-        file: blob,
-        fieldName: "file",
-        filename,
-        fields
-      });
-      await takeSavedMessage(res);
-      setFlash(t.filesSent || "فایل ارسال شد", { kind: "success", ms: 2500 });
+      const outcome = await uploadOne(Number(active), blob, filename, fields);
+      if (outcome === "cancelled") {
+        setFlash(t.sendCancelled || "ارسال لغو شد", { kind: "info", ms: 2500 });
+      } else {
+        setFlash(t.filesSent || "فایل ارسال شد", { kind: "success", ms: 2500 });
+      }
     } catch (err) {
       setFlash(err?.message || t.errorGeneric, { kind: "error", ms: 5500 });
-    } finally {
-      setUploadQueue((q) => {
-        const i = q.indexOf(filename);
-        if (i < 0) return q;
-        return q.slice(0, i).concat(q.slice(i + 1));
-      });
     }
   }
 
@@ -2010,7 +2128,8 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
-      setFlash(mapCallError(data.error) || `${t.errorGeneric} (${res.status})`);
+      if (data?.error === "already_seen") setFlash(t.alreadySeen || "گیرنده این پیام را دیده است");
+      else setFlash(mapCallError(data.error) || `${t.errorGeneric} (${res.status})`);
       return;
     }
     setMessages((list) => list.map((row) => (
@@ -2752,8 +2871,14 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   );
 
   const ctxMessage = ctxMenu?.message;
-  const canDeleteCtx = ctxMessage && !ctxMessage.deleted
-    && (Number(ctxMessage.sender_id) === Number(user.id) || isAdmin);
+  function senderCanMutate(m) {
+    if (!m || m.deleted || m.pending || String(m.id).startsWith("tmp-")) return false;
+    if (Number(m.sender_id) !== Number(user.id)) return false;
+    if (isSavedConv(current)) return true;
+    return !messageIsRead(m);
+  }
+  const canEditCtx = senderCanMutate(ctxMessage) && !ctxMessage.file_id && !!String(ctxMessage.body || "").trim();
+  const canDeleteCtx = senderCanMutate(ctxMessage);
   const canCopyCtx = ctxMessage && !ctxMessage.deleted && (!!snippetOf(ctxMessage) || !!ctxMessage.file_id);
 
   const contextMenuEl = ctxMenu ? (
@@ -2770,6 +2895,15 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
         <button type="button" onClick={() => downloadMessageFile(ctxMessage)}>{t.saveToDevice || t.download}</button>
       ) : null}
       {canCopyCtx ? <button type="button" onClick={() => copyMessage(ctxMessage)}>{t.copy}</button> : null}
+      {canEditCtx ? (
+        <button type="button" onClick={() => {
+          setEditing({ id: ctxMessage.id });
+          setText(ctxMessage.body || "");
+          setReplyTo(null);
+          setCtxMenu(null);
+          setTimeout(() => inputRef.current?.focus(), 0);
+        }}>{t.editMessage || t.edit}</button>
+      ) : null}
       {canDeleteCtx ? (
         <button type="button" className="danger" onClick={() => deleteMessage(ctxMessage)}>{t.deleteMessage}</button>
       ) : null}
@@ -3351,6 +3485,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
                             />
                           ) : null}
                           <div className="bubble-foot">
+                            {m.edited_at ? <span className="msg-edited">{t.edited || "ویرایش شد"}</span> : null}
                             <time className="msg-time">{formatTime(m.created_at, locale)}</time>
                             {mine ? (
                               messageIsRead(m)
@@ -3424,6 +3559,17 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
                   </div>
                 </div>
               ) : null}
+              {editing ? (
+                <div className="reply-bar">
+                  <div className="reply-bar-body">
+                    <strong>{t.editingMessage || t.edit}</strong>
+                    <span>{text.trim() || "…"}</span>
+                  </div>
+                  <button type="button" className="ghost" title={t.cancelSend || t.cancel} onClick={() => { setEditing(null); setText(""); }}>
+                    <Icon d={ICONS.close} size={18} className="" />
+                  </button>
+                </div>
+              ) : null}
               {replyTo ? (
                 <div className="reply-bar">
                   <div className="reply-bar-body">
@@ -3450,7 +3596,16 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
                 </div>
               ) : null}
               {uploadQueue.length ? (
-                <div className="upload-bar">{t.uploadingFiles || "در حال ارسال فایل‌ها…"} · {uploadQueue.join("، ")}</div>
+                <div className="upload-stack">
+                  {uploadQueue.map((item) => (
+                    <div className="upload-bar" key={item.id}>
+                      <span className="upload-bar-label">{t.uploadingFiles || "در حال ارسال فایل‌ها…"} · {item.label}</span>
+                      <button type="button" className="upload-cancel" onClick={() => cancelUpload(item.id)}>
+                        {t.cancelSend || "لغو"}
+                      </button>
+                    </div>
+                  ))}
+                </div>
               ) : null}
               {(Object.keys(typingMap[active] || {}).length) ? (
                 <div className="typing-bar">
