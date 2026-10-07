@@ -174,12 +174,14 @@ export function mapDownloadError(err, t = {}) {
   if (status === 401 || status === 403) return t.forbidden || t.downloadFailed || "دسترسی ندارید";
   if (status === 404) return t.fileMissing || t.notFound || t.downloadFailed || "فایل یافت نشد";
   if (status === 413) return t.fileTooLarge || t.downloadFailed || "حجم فایل زیاد است";
-  if (status === 502 || status === 503 || status === 504) {
-    return t.serverDown || t.downloadFailed || "سرویس در دسترس نیست";
+  // The server answered, so this is not a connectivity problem.
+  if (status >= 500) {
+    return `${t.fileServerError || "خطای سرور هنگام دریافت فایل. کمی بعد دوباره تلاش کنید."} (${status})`;
   }
   if (status >= 400) return `${t.downloadFailed || "دانلود فایل ناموفق بود"} (${status})`;
+  // Only a fetch that never got an HTTP response is a genuine network failure.
   const msg = String(err.message || "");
-  if (/failed to fetch|networkerror|load failed|network/i.test(msg)) {
+  if (err instanceof TypeError || /failed to fetch|networkerror|load failed|network request failed/i.test(msg)) {
     return t.serverDown || t.downloadFailed || "سرویس در دسترس نیست";
   }
   return t.downloadFailed || "دانلود فایل ناموفق بود";

@@ -310,6 +310,7 @@
   "downloading": "Downloading…",
   "saveCancelled": "Save cancelled",
   "downloadTimedOut": "Download timed out. Check your connection.",
+  "fileServerError": "The server failed to deliver the file. Please try again shortly.",
   "fileMissing": "File not found",
   "fileTooLarge": "File is too large",
   "filesSent": "File sent"

@@ -310,6 +310,7 @@
   "downloading": "در حال دانلود…",
   "saveCancelled": "ذخیره لغو شد",
   "downloadTimedOut": "دانلود طولانی شد. اتصال را بررسی کنید.",
+  "fileServerError": "خطای سرور هنگام دریافت فایل. کمی بعد دوباره تلاش کنید.",
   "fileMissing": "فایل یافت نشد",
   "fileTooLarge": "حجم فایل بیش از حد مجاز است",
   "filesSent": "فایل ارسال شد"
