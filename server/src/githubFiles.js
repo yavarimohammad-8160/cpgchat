@@ -198,9 +198,44 @@ export async function putGithubFile(githubPath, buffer) {
 
 export async function openGithubFile(githubPath) {
   const { owner, repo } = cfg();
-  const res = await gh(`/repos/${owner}/${repo}/contents/${encodeRepoPath(githubPath)}`, { raw: true });
-  if (!res.ok) throw await readErr(res);
-  return res;
+  return await gh(`/repos/${owner}/${repo}/contents/${encodeRepoPath(githubPath)}`, { raw: true }).then(async (res) => {
+    if (!res.ok) throw await readErr(res);
+    return res;
+  });
+}
+
+/** Whole file as a Buffer, retrying transient network / 5xx failures. */
+export async function readGithubFile(githubPath, { attempts = 4, timeoutMs = 45_000 } = {}) {
+  const { owner, repo } = cfg();
+  const url = `/repos/${owner}/${repo}/contents/${encodeRepoPath(githubPath)}`;
+  let last;
+  for (let i = 0; i < attempts; i++) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
+    try {
+      const { token } = cfg();
+      const res = await fetch(`${API}${url}`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/vnd.github.raw",
+          "User-Agent": "cpgchat",
+          "X-GitHub-Api-Version": "2022-11-28"
+        },
+        signal: ac.signal
+      });
+      if (res.ok) return Buffer.from(await res.arrayBuffer());
+      const err = await readErr(res);
+      if (res.status === 404 || res.status === 401 || res.status === 403) throw Object.assign(err, { permanent: true });
+      last = err;
+    } catch (err) {
+      if (err?.permanent) throw err;
+      last = err;
+    } finally {
+      clearTimeout(timer);
+    }
+    await new Promise((r) => setTimeout(r, 500 * 2 ** i));
+  }
+  throw last || new Error("github read failed");
 }
 
 export async function deleteGithubFile(githubPath) {

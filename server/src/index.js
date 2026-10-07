@@ -24,6 +24,7 @@ import {
   githubPathFor,
   putGithubFile,
   openGithubFile,
+  readGithubFile,
   deleteGithubFile
 } from "./githubFiles.js";
 import { mutationDecision } from "./messageAccess.js";
@@ -60,6 +61,25 @@ const UPLOAD_DIR = process.env.UPLOAD_DIR
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 const AVATAR_DIR = path.join(UPLOAD_DIR, "avatars");
 fs.mkdirSync(AVATAR_DIR, { recursive: true });
+// Local copy of GitHub-stored chat files so downloads survive GitHub/international outages.
+const FILE_CACHE_DIR = path.join(UPLOAD_DIR, "cache");
+fs.mkdirSync(FILE_CACHE_DIR, { recursive: true });
+function cachePathFor(fileId) {
+  return path.join(FILE_CACHE_DIR, String(Number(fileId)));
+}
+function writeFileCache(fileId, buffer) {
+  try {
+    const dest = cachePathFor(fileId);
+    const tmp = `${dest}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, buffer, { mode: 0o600 });
+    fs.renameSync(tmp, dest);
+  } catch (err) {
+    console.warn("file cache write", fileId, err?.message || err);
+  }
+}
+function dropFileCache(fileId) {
+  try { fs.unlinkSync(cachePathFor(fileId)); } catch { /* not cached */ }
+}
 
 const avatarUpload = multer({
   storage: multer.diskStorage({
@@ -853,6 +873,7 @@ function discardUploadedFile(fileId) {
   ).get(id);
   if (Number(still?.n || 0) > 0) return;
   db.prepare("DELETE FROM files WHERE id = ?").run(id);
+  dropFileCache(id);
   const gh = file.github_path || (String(file.path || "").startsWith("uploads/") ? file.path : "");
   if (gh && gh !== "pending") {
     deleteGithubFile(gh).catch((err) => console.error("github delete", err?.message || err));
@@ -2216,6 +2237,7 @@ async function storeConversationFile(req, res, cid) {
       return;
     }
     db.prepare("UPDATE files SET path = ?, github_path = ? WHERE id = ?").run(ghPath, ghPath, fileId);
+    writeFileCache(fileId, req.file.buffer);
     console.log("storeConversationFile ok", { fileId, size: req.file.size, githubPath: ghPath });
   } catch (err) {
     db.prepare("DELETE FROM files WHERE id = ?").run(fileId);
@@ -2560,9 +2582,11 @@ app.get("/api/files/:id", authMiddleware, (req, res) => {
   const gh = file.github_path || (String(file.path || "").startsWith("uploads/") ? file.path : "");
   if (gh) {
     if (!/^uploads\/\d{4}\/\d{2}\/[A-Za-z0-9._-]+$/.test(gh)) return res.status(404).json({ error: "file_missing" });
-    streamGithubFile(res, file, gh).catch((err) => {
-      console.error("github download", err?.status || "", err?.message || err);
-      if (!res.headersSent) res.status(502).json({ error: "file_missing" });
+    serveStoredFile(req, res, file, gh).catch((err) => {
+      console.error("file download", file.id, err?.status || err?.cause?.code || "", err?.message || err);
+      if (res.headersSent) return;
+      if (err?.status === 404) return res.status(404).json({ error: "file_missing" });
+      res.status(503).json({ error: "storage_unavailable" });
     });
     return;
   }
@@ -2571,6 +2595,40 @@ app.get("/api/files/:id", authMiddleware, (req, res) => {
   const downloadName = displayFileName(file.name, file.mime, file.size);
   res.download(full, downloadName);
 });
+
+const fileFills = new Map();
+async function ensureCachedFile(file, ghPath) {
+  const dest = cachePathFor(file.id);
+  if (fs.existsSync(dest)) return dest;
+  if (!fileFills.has(file.id)) {
+    fileFills.set(file.id, readGithubFile(ghPath)
+      .then((buf) => { writeFileCache(file.id, buf); return dest; })
+      .finally(() => fileFills.delete(file.id)));
+  }
+  return fileFills.get(file.id);
+}
+
+async function serveStoredFile(req, res, file, ghPath) {
+  const full = await ensureCachedFile(file, ghPath);
+  const downloadName = displayFileName(file.name, file.mime, file.size);
+  const mime = file.mime || "application/octet-stream";
+  const inline = /^(image|audio|video)\//.test(mime);
+  const fallback = String(downloadName || "file").replace(/[^\x20-\x7E]/g, "_").replace(/["\\]/g, "_") || "file";
+  const star = encodeURIComponent(downloadName || "file");
+  await new Promise((resolve, reject) => {
+    res.sendFile(full, {
+      headers: {
+        "Content-Type": mime,
+        "Content-Disposition": `${inline ? "inline" : "attachment"}; filename="${fallback}"; filename*=UTF-8''${star}`,
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff"
+      },
+      acceptRanges: true,
+      lastModified: false,
+      etag: false
+    }, (err) => (err && !res.headersSent ? reject(err) : resolve()));
+  });
+}
 
 async function streamGithubFile(res, file, ghPath) {
   const upstream = await openGithubFile(ghPath);
