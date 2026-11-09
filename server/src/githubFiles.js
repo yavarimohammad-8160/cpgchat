@@ -6,7 +6,14 @@ import path from "node:path";
 
 const API = "https://api.github.com";
 const CONTENTS_MAX = 1024 * 1024;
-export const FILE_MAX_BYTES = 50 * 1024 * 1024;
+export const FILE_MAX_BYTES = 100 * 1024 * 1024;
+// Files above this are split into parts so each GitHub blob request stays small.
+const SPLIT_THRESHOLD = 40 * 1024 * 1024;
+const PART_BYTES = 20 * 1024 * 1024;
+
+export function partPath(githubPath, i) {
+  return `${githubPath}.part${i}`;
+}
 
 function cfg() {
   return {
@@ -100,10 +107,10 @@ async function putContents(githubPath, buffer) {
   throw last || new Error("github put failed");
 }
 
-async function createFirstCommit(owner, repo, branch, githubPath, blobSha) {
+async function createFirstCommit(owner, repo, branch, githubPath, entries) {
   const treeRes = await gh(`/repos/${owner}/${repo}/git/trees`, {
     method: "POST",
-    body: { tree: [{ path: githubPath, mode: "100644", type: "blob", sha: blobSha }] }
+    body: { tree: entries }
   });
   if (!treeRes.ok) throw await readErr(treeRes);
   const tree = await treeRes.json();
@@ -121,14 +128,34 @@ async function createFirstCommit(owner, repo, branch, githubPath, blobSha) {
   await refRes.arrayBuffer().catch(() => {});
 }
 
-async function putGitData(githubPath, buffer) {
+async function createBlob(owner, repo, buffer) {
+  let last;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const blobRes = await gh(`/repos/${owner}/${repo}/git/blobs`, {
+        method: "POST",
+        body: { content: buffer.toString("base64"), encoding: "base64" }
+      });
+      if (blobRes.ok) return (await blobRes.json()).sha;
+      last = await readErr(blobRes);
+      if (blobRes.status < 500 && blobRes.status !== 429) throw last;
+    } catch (err) {
+      if (err?.status && err.status < 500 && err.status !== 429) throw err;
+      last = err;
+    }
+    await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
+  }
+  throw last || new Error("github blob failed");
+}
+
+/** One commit that adds every { path, buffer } entry. */
+async function putGitData(githubPath, files) {
   const { owner, repo } = cfg();
-  const blobRes = await gh(`/repos/${owner}/${repo}/git/blobs`, {
-    method: "POST",
-    body: { content: buffer.toString("base64"), encoding: "base64" }
-  });
-  if (!blobRes.ok) throw await readErr(blobRes);
-  const blob = await blobRes.json();
+  const entries = [];
+  for (const f of files) {
+    const sha = await createBlob(owner, repo, f.buffer);
+    entries.push({ path: f.path, mode: "100644", type: "blob", sha });
+  }
   const repoRes = await gh(`/repos/${owner}/${repo}`);
   if (!repoRes.ok) throw await readErr(repoRes);
   const info = await repoRes.json();
@@ -138,7 +165,7 @@ async function putGitData(githubPath, buffer) {
     const refRes = await gh(`/repos/${owner}/${repo}/git/ref/heads/${encodeURIComponent(branch)}`);
     if (refRes.status === 404 || refRes.status === 409) {
       await refRes.arrayBuffer().catch(() => {});
-      await createFirstCommit(owner, repo, branch, githubPath, blob.sha);
+      await createFirstCommit(owner, repo, branch, githubPath, entries);
       return;
     }
     if (!refRes.ok) throw await readErr(refRes);
@@ -151,7 +178,7 @@ async function putGitData(githubPath, buffer) {
       method: "POST",
       body: {
         base_tree: parent.tree?.sha,
-        tree: [{ path: githubPath, mode: "100644", type: "blob", sha: blob.sha }]
+        tree: entries
       }
     });
     if (!treeRes.ok) throw await readErr(treeRes);
@@ -192,8 +219,20 @@ export async function putGithubFile(githubPath, buffer) {
     err.code = "LIMIT_FILE_SIZE";
     throw err;
   }
-  if (buf.length <= CONTENTS_MAX) await putContents(githubPath, buf);
-  else await putGitData(githubPath, buf);
+  if (buf.length <= CONTENTS_MAX) {
+    await putContents(githubPath, buf);
+    return { parts: 0 };
+  }
+  if (buf.length <= SPLIT_THRESHOLD) {
+    await putGitData(githubPath, [{ path: githubPath, buffer: buf }]);
+    return { parts: 0 };
+  }
+  const files = [];
+  for (let off = 0, i = 0; off < buf.length; off += PART_BYTES, i++) {
+    files.push({ path: partPath(githubPath, i), buffer: buf.subarray(off, Math.min(off + PART_BYTES, buf.length)) });
+  }
+  await putGitData(githubPath, files);
+  return { parts: files.length };
 }
 
 export async function openGithubFile(githubPath) {
@@ -204,8 +243,18 @@ export async function openGithubFile(githubPath) {
   });
 }
 
-/** Whole file as a Buffer, retrying transient network / 5xx failures. */
-export async function readGithubFile(githubPath, { attempts = 4, timeoutMs = 45_000 } = {}) {
+/** Whole file as a Buffer; split files (parts > 0) are reassembled in order. */
+export async function readGithubFile(githubPath, { parts = 0, attempts = 4, timeoutMs = 45_000 } = {}) {
+  const n = Number(parts) || 0;
+  if (n > 0) {
+    const bufs = [];
+    for (let i = 0; i < n; i++) bufs.push(await readGithubBlobPath(partPath(githubPath, i), { attempts, timeoutMs }));
+    return Buffer.concat(bufs);
+  }
+  return readGithubBlobPath(githubPath, { attempts, timeoutMs });
+}
+
+async function readGithubBlobPath(githubPath, { attempts = 4, timeoutMs = 45_000 } = {}) {
   const { owner, repo } = cfg();
   const url = `/repos/${owner}/${repo}/contents/${encodeRepoPath(githubPath)}`;
   let last;
@@ -238,8 +287,17 @@ export async function readGithubFile(githubPath, { attempts = 4, timeoutMs = 45_
   throw last || new Error("github read failed");
 }
 
-export async function deleteGithubFile(githubPath) {
+export async function deleteGithubFile(githubPath, { parts = 0 } = {}) {
   if (!githubPath || !filesStorageReady()) return;
+  const n = Number(parts) || 0;
+  if (n > 0) {
+    for (let i = 0; i < n; i++) await deleteGithubPath(partPath(githubPath, i));
+    return;
+  }
+  await deleteGithubPath(githubPath);
+}
+
+async function deleteGithubPath(githubPath) {
   const { owner, repo } = cfg();
   const encoded = encodeRepoPath(githubPath);
   const metaRes = await gh(`/repos/${owner}/${repo}/contents/${encoded}`);

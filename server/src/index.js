@@ -876,7 +876,7 @@ function discardUploadedFile(fileId) {
   dropFileCache(id);
   const gh = file.github_path || (String(file.path || "").startsWith("uploads/") ? file.path : "");
   if (gh && gh !== "pending") {
-    deleteGithubFile(gh).catch((err) => console.error("github delete", err?.message || err));
+    deleteGithubFile(gh, { parts: file.github_parts }).catch((err) => console.error("github delete", err?.message || err));
   } else if (file.path && file.path !== "pending") {
     try { fs.unlinkSync(path.join(UPLOAD_DIR, file.path)); } catch { /* missing on disk */ }
   }
@@ -2180,7 +2180,7 @@ app.post("/api/conversations/:id/files", authMiddleware, (req, res) => {
   upload.single("file")(req, res, (err) => {
     if (err) {
       if (err.code === "LIMIT_FILE_SIZE") {
-        return res.status(413).json({ error: "file_too_large", message: "File exceeds 50 MB limit" });
+        return res.status(413).json({ error: "file_too_large", message: "File exceeds 100 MB limit" });
       }
       if (err.message === "file_type_not_allowed" || err.code === "file_type_not_allowed") {
         return res.status(400).json({
@@ -2229,14 +2229,15 @@ async function storeConversationFile(req, res, cid) {
     githubPath: ghPath
   });
   try {
-    await putGithubFile(ghPath, req.file.buffer);
+    const stored = await putGithubFile(ghPath, req.file.buffer);
+    const ghParts = Number(stored?.parts) || 0;
     if (cancelledNow()) {
-      db.prepare("UPDATE files SET path = ?, github_path = ? WHERE id = ?").run(ghPath, ghPath, fileId);
+      db.prepare("UPDATE files SET path = ?, github_path = ?, github_parts = ? WHERE id = ?").run(ghPath, ghPath, ghParts, fileId);
       discardUploadedFile(fileId);
       if (!res.headersSent) res.status(400).json({ error: "cancelled" });
       return;
     }
-    db.prepare("UPDATE files SET path = ?, github_path = ? WHERE id = ?").run(ghPath, ghPath, fileId);
+    db.prepare("UPDATE files SET path = ?, github_path = ?, github_parts = ? WHERE id = ?").run(ghPath, ghPath, ghParts, fileId);
     writeFileCache(fileId, req.file.buffer);
     console.log("storeConversationFile ok", { fileId, size: req.file.size, githubPath: ghPath });
   } catch (err) {
@@ -2246,7 +2247,7 @@ async function storeConversationFile(req, res, cid) {
     if (!res.headersSent) {
       res.status(code).json({
         error: code === 413 ? "file_too_large" : code === 503 ? "files_storage_unconfigured" : "upload_failed",
-        message: code === 413 ? "File exceeds 50 MB limit" : "Could not store file"
+        message: code === 413 ? "File exceeds 100 MB limit" : "Could not store file"
       });
     }
     return;
@@ -2601,7 +2602,7 @@ async function ensureCachedFile(file, ghPath) {
   const dest = cachePathFor(file.id);
   if (fs.existsSync(dest)) return dest;
   if (!fileFills.has(file.id)) {
-    fileFills.set(file.id, readGithubFile(ghPath)
+    fileFills.set(file.id, readGithubFile(ghPath, { parts: file.github_parts })
       .then((buf) => { writeFileCache(file.id, buf); return dest; })
       .finally(() => fileFills.delete(file.id)));
   }

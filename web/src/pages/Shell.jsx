@@ -1523,7 +1523,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     }
   }
 
-  const FILE_MAX_BYTES = 50 * 1024 * 1024;
+  const FILE_MAX_BYTES = 100 * 1024 * 1024;
   const ALLOWED_FILE_EXT = new Set([
     ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
     ".zip", ".rar", ".7z",
@@ -1742,7 +1742,8 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   }
 
   async function postForm(path, { file, fieldName = "file", filename, fields, signal } = {}) {
-    const UPLOAD_TIMEOUT_MS = 60_000;
+    // Scale with size so 100 MB files survive slow links (~64 KB/s floor), capped at 30 min.
+    const UPLOAD_TIMEOUT_MS = Math.min(30 * 60_000, 60_000 + Math.ceil((Number(file?.size) || 0) / 65_536) * 1000);
     function buildBody() {
       const fd = new FormData();
       if (filename != null) fd.append(fieldName, file, filename);
@@ -3205,7 +3206,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
                   </div>
                   <div className="settings-card">
                     <strong>{t.maxUpload || "Max upload size"}</strong>
-                    <p className="hint">{t.maxUploadHint || "Up to 50 MB per file (images, video, audio, documents)."}</p>
+                    <p className="hint">{t.maxUploadHint || "Up to 100 MB per file (images, video, audio, documents)."}</p>
                   </div>
                   <div className="settings-card">
                     <strong>{t.certSetup || "HTTPS / certificate"}</strong>

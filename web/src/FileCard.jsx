@@ -13,7 +13,7 @@ const LABELS = {
   file: "FILE"
 };
 
-const BLOB_TIMEOUT_MS = 180000; // 50MB on slow links
+const BLOB_TIMEOUT_MS = 900000; // up to 100 MB on slow links
 
 export function formatBytes(n) {
   const b = Number(n) || 0;
