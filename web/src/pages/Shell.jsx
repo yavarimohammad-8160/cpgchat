@@ -8,10 +8,11 @@ import { cropSquareFile } from "../cropAvatar.js";
 import { displayName, initialOf, isBrokenName, avatarColor } from "../names.js";
 import UserAvatar from "../UserAvatar.jsx";
 import ProfileModal from "./ProfileModal.jsx";
-import { apiUrl, directApiUrl, uploadUrl, fileApiUrl, isSpaHtmlResponse } from "../apiBase.js";
+import { apiUrl, directApiUrl, uploadUrl, isSpaHtmlResponse } from "../apiBase.js";
 import { apiFetch, wakeApi } from "../apiFetch.js";
 import { prefetchUsers } from "../usersCache.js";
 import { subscribePush, unsubscribePush } from "../pushClient.js";
+import { fetchFileBlob } from "../fileFetch.js";
 import { saveBlob, saveResultFlash, mapDownloadError } from "../saveFile.js";
 import { compressFilesForUpload } from "../compressImage.js";
 import { handleComposerPaste } from "../clipboardImages.js";
@@ -2070,13 +2071,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
   async function downloadSharedFile(f) {
     try {
       setFlash(t.downloading || "در حال دانلود…", { kind: "info", ms: 0 });
-      const res = await fetch(fileApiUrl(`/api/files/${f.id}`), { headers: { Authorization: `Bearer ${token}` } });
-      if (!res.ok) {
-        const err = new Error(`http_${res.status}`);
-        err.status = res.status;
-        throw err;
-      }
-      const blob = await res.blob();
+      const blob = await fetchFileBlob(f.id, token);
       const status = await saveBlob(blob, f.name || "file", f.mime || blob.type);
       const flash = saveResultFlash(status, t);
       setFlash(flash.msg, { kind: flash.kind, ms: flash.kind === "error" ? 4500 : 2500 });
@@ -2090,15 +2085,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
     if (!m?.file_id) return;
     try {
       setFlash(t.downloading || "در حال دانلود…", { kind: "info", ms: 0 });
-      const res = await fetch(fileApiUrl(`/api/files/${m.file_id}`), {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      if (!res.ok) {
-        const err = new Error(`http_${res.status}`);
-        err.status = res.status;
-        throw err;
-      }
-      const blob = await res.blob();
+      const blob = await fetchFileBlob(m.file_id, token);
       const status = await saveBlob(blob, m.file_name || "file", m.file_mime || blob.type);
       const flash = saveResultFlash(status, t);
       setFlash(flash.msg, { kind: flash.kind, ms: flash.kind === "error" ? 4500 : 2500 });
@@ -2379,11 +2366,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
         if (image && typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
           try {
             const pngPromise = (async () => {
-              const res = await fetch(fileApiUrl(`/api/files/${m.file_id}`), {
-                headers: { Authorization: `Bearer ${token}` }
-              });
-              if (!res.ok) throw new Error(`http_${res.status}`);
-              const blob = await res.blob();
+              const blob = await fetchFileBlob(m.file_id, token);
               const mime = m.file_mime || blob.type || "image/png";
               const typed = blob.type ? blob : new Blob([blob], { type: mime });
               const png = await blobToPng(typed);
@@ -2398,11 +2381,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
         }
         if (!wrote && !image && typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
           try {
-            const res = await fetch(fileApiUrl(`/api/files/${m.file_id}`), {
-              headers: { Authorization: `Bearer ${token}` }
-            });
-            if (!res.ok) throw new Error(`http_${res.status}`);
-            const blob = await res.blob();
+            const blob = await fetchFileBlob(m.file_id, token);
             const mime = m.file_mime || blob.type || "application/octet-stream";
             const typed = blob.type ? blob : new Blob([blob], { type: mime });
             await navigator.clipboard.write([new ClipboardItem({ [mime]: typed })]);
@@ -2415,11 +2394,7 @@ export default function Shell({ t, locale, setLocale, user, token, socket, onLog
           setFlash(t.copied || "کپی شد", { kind: "success", ms: 2500 });
           return;
         }
-        const res = await fetch(fileApiUrl(`/api/files/${m.file_id}`), {
-          headers: { Authorization: `Bearer ${token}` }
-        });
-        if (!res.ok) throw new Error(`http_${res.status}`);
-        const blob = await res.blob();
+        const blob = await fetchFileBlob(m.file_id, token);
         const mime = m.file_mime || blob.type || "application/octet-stream";
         const typed = blob.type ? blob : new Blob([blob], { type: mime });
         const status = await saveBlob(typed, name, mime);

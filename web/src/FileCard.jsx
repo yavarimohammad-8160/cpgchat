@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { fileApiUrl } from "./apiBase.js";
+import { fetchFileBlob } from "./fileFetch.js";
 import { saveBlob, saveResultFlash, mapDownloadError } from "./saveFile.js";
 
 const LABELS = {
@@ -35,19 +35,6 @@ export function isMojibakeName(name) {
   if (/^[?؟\uFFFD\s._\-]+$/.test(s)) return true;
   if (/[ØÙÃÂ]/.test(s) && !/[\u0600-\u06FF]/.test(s)) return true;
   return false;
-}
-
-async function fetchFileBlob(fileId, token, signal) {
-  const res = await fetch(fileApiUrl(`/api/files/${fileId}`), {
-    headers: { Authorization: `Bearer ${token}` },
-    signal
-  });
-  if (!res.ok) {
-    const err = new Error(`http_${res.status}`);
-    err.status = res.status;
-    throw err;
-  }
-  return res.blob();
 }
 
 /**
